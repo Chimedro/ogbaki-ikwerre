@@ -1,7 +1,15 @@
+"use client";
+
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import InstallAppButton from "@/components/layout/InstallAppButton";
 
 export default function Footer() {
+  const pathname = usePathname();
+  if (pathname?.startsWith("/messages")) {
+    return null;
+  }
+
   return (
     <footer className="bg-gray-900 text-gray-400 border-t border-gray-800">
       <div className="max-w-6xl mx-auto px-6 py-12 grid grid-cols-1 md:grid-cols-3 gap-8">

@@ -843,7 +843,7 @@ export default function MessagesPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#fcfaf5] flex items-center justify-center text-gray-500">
+      <div className="min-h-[calc(100dvh-4rem)] bg-[#fcfaf5] flex items-center justify-center text-gray-500">
         Opening private chat &amp; organization rooms...
       </div>
     );
@@ -851,7 +851,7 @@ export default function MessagesPage() {
 
   if (!currentUserId) {
     return (
-      <div className="min-h-screen bg-[#fcfaf5] flex items-center justify-center px-4">
+      <div className="min-h-[calc(100dvh-4rem)] bg-[#fcfaf5] flex items-center justify-center px-4">
         <div className="max-w-md w-full bg-white p-8 rounded-2xl border border-gray-200 text-center space-y-4">
           <h1 className="text-2xl font-bold text-gray-900">Member Messages</h1>
           <p className="text-sm text-gray-600">
@@ -879,56 +879,42 @@ export default function MessagesPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#fcfaf5] py-3 sm:py-5 px-2.5 sm:px-6 lg:px-8">
-      <div className="max-w-6xl mx-auto space-y-3 sm:space-y-4">
+    <div className="h-[calc(100dvh-4rem)] w-full bg-white overflow-hidden flex flex-col">
+      <div className="w-full flex-1 min-h-0 overflow-hidden grid grid-cols-1 md:grid-rows-[minmax(0,1fr)] md:grid-cols-12">
+        {/* Left Sidebar */}
         <div
           className={`${
             mobileView === "chat" ? "hidden md:flex" : "flex"
-          } flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-3 px-1 sm:px-0`}
+          } md:col-span-4 xl:col-span-3 min-h-0 h-full overflow-hidden md:border-r border-gray-200 flex-col bg-gray-50/50`}
         >
-          <div>
-            <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-widest text-blue-700">
-              Private &amp; Organization Messaging
-            </p>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900">
-              Ogbaki Chat Rooms
-            </h1>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs sm:text-sm font-semibold">
-            <button
-              type="button"
-              onClick={() => setShowStatusComposer(true)}
-              className="rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs"
-            >
-              + Post 24h Status
-            </button>
-            <Link href="/connect" className="text-blue-700 hover:underline">
-              Member Network &rarr;
-            </Link>
-            <Link
-              href="/organizations"
-              className="text-green-700 hover:underline"
-            >
-              Organizations &rarr;
-            </Link>
-          </div>
-        </div>
-
-        <div
-          className={`bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden grid grid-cols-1 md:grid-rows-[minmax(0,1fr)] md:grid-cols-12 ${
-            mobileView === "chat"
-              ? "h-[calc(100dvh-5.5rem)]"
-              : "h-[calc(100dvh-11rem)]"
-          } min-h-[480px] md:h-[calc(100dvh-12rem)] md:max-h-[760px]`}
-        >
-          {/* Left Sidebar */}
-          <div
-            className={`${
-              mobileView === "chat" ? "hidden md:flex" : "flex"
-            } md:col-span-4 min-h-0 h-full overflow-hidden md:border-r border-gray-200 flex-col bg-gray-50/50`}
-          >
-            <div className="p-3 border-b border-gray-200 bg-white space-y-2.5 shrink-0">
-              <div className="grid grid-cols-3 bg-gray-100 p-1 rounded-xl text-xs font-semibold">
+          <div className="px-3 pt-2.5 pb-2 border-b border-gray-200 bg-white space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <h1 className="text-base sm:text-lg font-extrabold text-gray-900 truncate">
+                  Chats
+                </h1>
+                <div className="flex items-center gap-2 text-[11px] font-semibold">
+                  <Link href="/connect" className="text-blue-700 hover:underline">
+                    Network
+                  </Link>
+                  <span className="text-gray-300">&bull;</span>
+                  <Link
+                    href="/organizations"
+                    className="text-green-700 hover:underline"
+                  >
+                    Orgs
+                  </Link>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStatusComposer(true)}
+                className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs shrink-0"
+              >
+                + Status
+              </button>
+            </div>
+            <div className="grid grid-cols-3 bg-gray-100 p-1 rounded-xl text-xs font-semibold">
                 <button
                   type="button"
                   onClick={() => setChatTab("direct")}
@@ -1171,7 +1157,7 @@ export default function MessagesPage() {
             <div
               className={`${
                 mobileView === "list" ? "hidden md:flex" : "flex"
-              } md:col-span-8 min-h-0 h-full overflow-hidden flex-col bg-[#f8f9fb]`}
+              } md:col-span-8 xl:col-span-9 min-h-0 h-full overflow-hidden flex-col bg-[#f8f9fb]`}
             >
               {(chatTab === "direct" && activePartner) ||
               (chatTab === "groups" && activeGroup) ? (
@@ -1576,7 +1562,6 @@ export default function MessagesPage() {
                 </div>
               )}
             </div>
-          </div>
       </div>
 
       {showStatusComposer && currentUserId && (

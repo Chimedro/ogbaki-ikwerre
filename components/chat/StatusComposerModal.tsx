@@ -207,7 +207,7 @@ export default function StatusComposerModal({
               Post 24-Hour Status
             </h2>
             <p className="text-[11px] text-gray-500">
-              Visible like WhatsApp Status and expires automatically after 24h
+              Expires automatically after 24 hours
             </p>
           </div>
           <button
@@ -267,7 +267,7 @@ export default function StatusComposerModal({
                   onChange={(e) => setTextContent(e.target.value)}
                   maxLength={500}
                   rows={4}
-                  placeholder="Type a WhatsApp-style status update..."
+                  placeholder="Type status..."
                   className="w-full bg-transparent text-white placeholder-white/70 text-center text-lg sm:text-xl font-bold resize-none focus:outline-none"
                 />
               </div>
