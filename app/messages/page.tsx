@@ -17,6 +17,7 @@ import { useCall } from "@/components/calls/CallProvider";
 import { audioBufferToWavBlob } from "@/lib/audio/audioUtils";
 import {
   ChatAttachmentPreview,
+  detectAttachmentKind,
   formatFileSize,
   uploadChatAttachment,
 } from "@/components/chat/ChatAttachment";
@@ -48,6 +49,34 @@ const subscribeViewport = (cb: () => void) => {
 
 const getIsMobileViewport = () =>
   window.matchMedia("(max-width: 767px)").matches;
+
+function TrashIcon({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M3 6h18" />
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6" />
+      <path d="M14 11v6" />
+    </svg>
+  );
+}
+
+function SendArrowIcon({ className = "w-5 h-5 translate-x-[1px]" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
+      <path d="M3.4 20.4 21.85 12.65a1 1 0 0 0 0-1.84L3.4 3.06a1 1 0 0 0-1.39 1.07L3.2 10.5l10.3 1.23-10.3 1.23-1.19 6.37a1 1 0 0 0 1.39 1.07Z" />
+    </svg>
+  );
+}
 
 export default function MessagesPage() {
   const supabase = useMemo(() => createClient(), []);
@@ -92,6 +121,19 @@ export default function MessagesPage() {
   const [attachment, setAttachment] = useState<File | null>(null);
   const [sending, setSending] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const attachmentPreviewUrl = useMemo(
+    () => (attachment ? URL.createObjectURL(attachment) : null),
+    [attachment]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (attachmentPreviewUrl) URL.revokeObjectURL(attachmentPreviewUrl);
+    };
+  }, [attachmentPreviewUrl]);
+
+  const attachmentKind = attachment ? detectAttachmentKind(attachment) : null;
 
   const [isRecording, setIsRecording] = useState(false);
   const [isRecordingPaused, setIsRecordingPaused] = useState(false);
@@ -1415,12 +1457,75 @@ export default function MessagesPage() {
                     </div>
                   ) : null}
 
-                  {/* Scrollable Messages */}
-                  <div
-                    ref={messageListRef}
-                    className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
-                  >
-                    {chatTab === "direct" ? (
+                  {/* Scrollable Messages OR Focused WhatsApp Attachment Preview */}
+                  {attachment ? (
+                    <div className="flex-1 min-h-0 bg-gray-950 text-white flex flex-col justify-between p-3 sm:p-5 overflow-hidden">
+                      <div className="flex items-center justify-between gap-3 shrink-0">
+                        <div className="min-w-0">
+                          <p className="text-xs sm:text-sm font-bold text-white truncate">
+                            {attachment.name}
+                          </p>
+                          <p className="text-[11px] text-white/65">
+                            {formatFileSize(attachment.size)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAttachment(null)}
+                          title="Delete selected file"
+                          aria-label="Delete selected file"
+                          className="w-10 h-10 rounded-full bg-white/15 hover:bg-red-600 text-white flex items-center justify-center transition-colors shrink-0"
+                        >
+                          <TrashIcon />
+                        </button>
+                      </div>
+
+                      <div className="flex-1 min-h-0 flex items-center justify-center py-3 overflow-hidden">
+                        {attachmentKind === "image" && attachmentPreviewUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={attachmentPreviewUrl}
+                            alt={attachment.name}
+                            className="max-h-full max-w-full rounded-2xl object-contain"
+                          />
+                        ) : attachmentKind === "video" && attachmentPreviewUrl ? (
+                          <video
+                            controls
+                            playsInline
+                            src={attachmentPreviewUrl}
+                            className="max-h-full max-w-full rounded-2xl bg-black"
+                          />
+                        ) : attachmentKind === "audio" && attachmentPreviewUrl ? (
+                          <div className="bg-white/10 border border-white/15 rounded-2xl p-5 max-w-sm w-full space-y-3 text-center">
+                            <div className="text-4xl">🎵</div>
+                            <p className="text-sm font-bold truncate">
+                              {attachment.name}
+                            </p>
+                            <audio
+                              controls
+                              src={attachmentPreviewUrl}
+                              className="w-full"
+                            />
+                          </div>
+                        ) : (
+                          <div className="bg-white/10 border border-white/15 rounded-2xl p-6 max-w-sm w-full text-center space-y-2">
+                            <div className="text-5xl">📄</div>
+                            <p className="text-sm font-bold break-words">
+                              {attachment.name}
+                            </p>
+                            <p className="text-xs text-white/70">
+                              {formatFileSize(attachment.size)}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      ref={messageListRef}
+                      className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
+                    >
+                      {chatTab === "direct" ? (
                       activeDirectMessages.length === 0 ? (
                         <div className="h-full flex items-center justify-center text-center text-sm text-gray-500 px-6">
                           Say hello to{" "}
@@ -1548,21 +1653,22 @@ export default function MessagesPage() {
                                   { hour: "2-digit", minute: "2-digit" }
                                 )}
                               </span>
-                              {mine && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteGroupMsg(msg.id)}
-                                  className="hover:text-red-500"
-                                >
-                                  Delete
-                                </button>
-                              )}
+                                {mine && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteGroupMsg(msg.id)}
+                                    className="hover:text-red-500"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
 
                   {/* Composer */}
                   <form
@@ -1575,22 +1681,6 @@ export default function MessagesPage() {
                       </p>
                     )}
 
-                    {attachment && (
-                      <div className="flex items-center justify-between gap-2 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-900">
-                        <span className="truncate font-medium">
-                          Ready to send: {attachment.name} (
-                          {formatFileSize(attachment.size)})
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setAttachment(null)}
-                          className="font-bold text-red-600 hover:underline shrink-0"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    )}
-
                     {isRecording ? (
                       <div className="flex items-center justify-between gap-3 w-full md:w-auto md:min-w-[360px] md:ml-auto bg-white rounded-full px-2 py-1.5 border border-gray-200 shadow-xs">
                         {/* Left end: Delete (Trash symbol) */}
@@ -1601,21 +1691,7 @@ export default function MessagesPage() {
                           aria-label="Delete recording"
                           className="w-10 h-10 rounded-full text-gray-500 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors shrink-0"
                         >
-                          <svg
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            className="w-5 h-5"
-                          >
-                            <path d="M3 6h18" />
-                            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                            <path d="M10 11v6" />
-                            <path d="M14 11v6" />
-                          </svg>
+                          <TrashIcon />
                         </button>
 
                         {/* Middle: Recording indicator + Timer + Pause/Resume symbol */}
@@ -1687,44 +1763,40 @@ export default function MessagesPage() {
                               : "bg-blue-600 hover:bg-blue-700"
                           }`}
                         >
-                          <svg
-                            viewBox="0 0 24 24"
-                            fill="currentColor"
-                            className="w-5 h-5 translate-x-[1px]"
-                          >
-                            <path d="M3.4 20.4 21.85 12.65a1 1 0 0 0 0-1.84L3.4 3.06a1 1 0 0 0-1.39 1.07L3.2 10.5l10.3 1.23-10.3 1.23-1.19 6.37a1 1 0 0 0 1.39 1.07Z" />
-                          </svg>
+                          <SendArrowIcon />
                         </button>
                       </div>
                     ) : (
                       <div className="flex items-end gap-2 min-w-0">
-                        <label
-                          title="Attach photo, video, audio, or file"
-                          aria-label="Attach photo, video, audio, or file"
-                          className="cursor-pointer w-10 h-10 rounded-full border border-gray-300 bg-white flex items-center justify-center text-gray-700 hover:bg-gray-100 shrink-0"
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            className="w-5 h-5"
+                        {!attachment && (
+                          <label
+                            title="Attach photo, video, audio, or file"
+                            aria-label="Attach photo, video, audio, or file"
+                            className="cursor-pointer w-10 h-10 rounded-full border border-gray-300 bg-white flex items-center justify-center text-gray-700 hover:bg-gray-100 shrink-0"
                           >
-                            <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-                          </svg>
-                          <input
-                            type="file"
-                            accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip"
-                            onChange={(e) => {
-                              const picked = e.target.files?.[0] ?? null;
-                              if (picked) setAttachment(picked);
-                              e.target.value = "";
-                            }}
-                            className="hidden"
-                          />
-                        </label>
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="w-5 h-5"
+                            >
+                              <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                            </svg>
+                            <input
+                              type="file"
+                              accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip"
+                              onChange={(e) => {
+                                const picked = e.target.files?.[0] ?? null;
+                                if (picked) setAttachment(picked);
+                                e.target.value = "";
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        )}
 
                         <textarea
                           ref={composerRef}
@@ -1745,7 +1817,9 @@ export default function MessagesPage() {
                             }
                           }}
                           placeholder={
-                            chatTab === "direct"
+                            attachment
+                              ? "Add a caption..."
+                              : chatTab === "direct"
                               ? `Message ${
                                   activePartner?.display_name || "connection"
                                 }...`
@@ -1769,13 +1843,7 @@ export default function MessagesPage() {
                             {sending ? (
                               <span className="w-4 h-4 rounded-full border-2 border-white/40 border-t-white animate-spin" />
                             ) : (
-                              <svg
-                                viewBox="0 0 24 24"
-                                fill="currentColor"
-                                className="w-5 h-5 translate-x-[1px]"
-                              >
-                                <path d="M3.4 20.4 21.85 12.65a1 1 0 0 0 0-1.84L3.4 3.06a1 1 0 0 0-1.39 1.07L3.2 10.5l10.3 1.23-10.3 1.23-1.19 6.37a1 1 0 0 0 1.39 1.07Z" />
-                              </svg>
+                              <SendArrowIcon />
                             )}
                           </button>
                         ) : (
