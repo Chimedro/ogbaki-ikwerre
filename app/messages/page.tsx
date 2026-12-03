@@ -1,6 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { checkIsReviewer } from "@/lib/auth/roles";
@@ -22,9 +29,24 @@ import {
   type Profile,
 } from "@/types/database";
 
+const subscribeViewport = (cb: () => void) => {
+  const mq = window.matchMedia("(max-width: 767px)");
+  mq.addEventListener("change", cb);
+  return () => mq.removeEventListener("change", cb);
+};
+
+const getIsMobileViewport = () =>
+  window.matchMedia("(max-width: 767px)").matches;
+
 export default function MessagesPage() {
   const supabase = useMemo(() => createClient(), []);
   const { startCall, callActive } = useCall();
+  const isMobileScreen = useSyncExternalStore(
+    subscribeViewport,
+    getIsMobileViewport,
+    () => false
+  );
+  const [mobileView, setMobileView] = useState<"list" | "chat">("list");
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [myName, setMyName] = useState("A community member");
   const [myAvatar, setMyAvatar] = useState<string | null>(null);
@@ -204,6 +226,10 @@ export default function MessagesPage() {
       initialTab,
       initialPartnerId: matchedPartner,
       initialGroupId: matchedGroup,
+      hasDeepLink: Boolean(
+        (requestedWith && matchedPartner === requestedWith) ||
+          (requestedGroup && matchedGroup === requestedGroup)
+      ),
     };
   }, [supabase]);
 
@@ -222,6 +248,9 @@ export default function MessagesPage() {
       setChatTab(res.initialTab);
       setActivePartnerId(res.initialPartnerId);
       setActiveGroupId(res.initialGroupId);
+      if (res.hasDeepLink) {
+        setMobileView("chat");
+      }
       setLoading(false);
     });
     return () => {
@@ -299,9 +328,18 @@ export default function MessagesPage() {
     };
   }, [supabase, currentUserId]);
 
+  const canMarkActiveRead = !isMobileScreen || mobileView === "chat";
+
   // Mark unread DMs as read
   const unreadActiveIds = useMemo(() => {
-    if (!currentUserId || chatTab !== "direct" || !activePartnerId) return [];
+    if (
+      !canMarkActiveRead ||
+      !currentUserId ||
+      chatTab !== "direct" ||
+      !activePartnerId
+    ) {
+      return [];
+    }
     return messages
       .filter(
         (m) =>
@@ -310,7 +348,7 @@ export default function MessagesPage() {
           !m.is_read
       )
       .map((m) => m.id);
-  }, [messages, currentUserId, chatTab, activePartnerId]);
+  }, [canMarkActiveRead, messages, currentUserId, chatTab, activePartnerId]);
 
   useEffect(() => {
     if (unreadActiveIds.length === 0) return;
@@ -333,7 +371,14 @@ export default function MessagesPage() {
   }, [supabase, unreadActiveIds]);
 
   const activeGroupLatestUnreadAt = useMemo(() => {
-    if (!currentUserId || chatTab !== "groups" || !activeGroupId) return null;
+    if (
+      !canMarkActiveRead ||
+      !currentUserId ||
+      chatTab !== "groups" ||
+      !activeGroupId
+    ) {
+      return null;
+    }
     const cutoff = new Date(
       orgReadMap[activeGroupId] || "1970-01-01"
     ).getTime();
@@ -348,7 +393,14 @@ export default function MessagesPage() {
       }
     }
     return latest > 0 ? latest : null;
-  }, [currentUserId, chatTab, activeGroupId, orgReadMap, groupMessages]);
+  }, [
+    canMarkActiveRead,
+    currentUserId,
+    chatTab,
+    activeGroupId,
+    orgReadMap,
+    groupMessages,
+  ]);
 
   useEffect(() => {
     if (!currentUserId || !activeGroupId || !activeGroupLatestUnreadAt) return;
@@ -673,18 +725,22 @@ export default function MessagesPage() {
   const hasAnyChats = partners.length > 0 || groups.length > 0;
 
   return (
-    <div className="min-h-screen bg-[#fcfaf5] py-5 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-6xl mx-auto space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+    <div className="min-h-screen bg-[#fcfaf5] py-3 sm:py-5 px-2.5 sm:px-6 lg:px-8">
+      <div className="max-w-6xl mx-auto space-y-3 sm:space-y-4">
+        <div
+          className={`${
+            mobileView === "chat" ? "hidden md:flex" : "flex"
+          } flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-3 px-1 sm:px-0`}
+        >
           <div>
-            <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+            <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-widest text-blue-700">
               Private &amp; Organization Messaging
             </p>
-            <h1 className="text-3xl font-extrabold text-gray-900">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900">
               Ogbaki Chat Rooms
             </h1>
           </div>
-          <div className="flex flex-wrap gap-4 text-sm font-semibold">
+          <div className="flex flex-wrap gap-4 text-xs sm:text-sm font-semibold">
             <Link href="/connect" className="text-blue-700 hover:underline">
               Member Network &rarr;
             </Link>
@@ -722,9 +778,19 @@ export default function MessagesPage() {
             </div>
           </div>
         ) : (
-          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:grid-cols-12 h-[calc(100dvh-9.5rem)] min-h-[500px] md:h-[calc(100dvh-12rem)] max-h-[760px]">
+          <div
+            className={`bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden grid grid-cols-1 md:grid-rows-[minmax(0,1fr)] md:grid-cols-12 ${
+              mobileView === "chat"
+                ? "h-[calc(100dvh-5.5rem)]"
+                : "h-[calc(100dvh-11rem)]"
+            } min-h-[480px] md:h-[calc(100dvh-12rem)] md:max-h-[760px]`}
+          >
             {/* Left Sidebar */}
-            <div className="md:col-span-4 min-h-0 max-h-40 sm:max-h-48 md:max-h-none md:h-full overflow-hidden border-b md:border-b-0 md:border-r border-gray-200 flex flex-col bg-gray-50/50">
+            <div
+              className={`${
+                mobileView === "chat" ? "hidden md:flex" : "flex"
+              } md:col-span-4 min-h-0 h-full overflow-hidden md:border-r border-gray-200 flex-col bg-gray-50/50`}
+            >
               <div className="p-3 border-b border-gray-200 bg-white space-y-2.5 shrink-0">
                 <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl text-xs font-semibold">
                   <button
@@ -799,19 +865,28 @@ export default function MessagesPage() {
                       const isActive = partner.id === activePartnerId;
 
                       return (
-                        <button
+                        <div
                           key={partner.id}
-                          type="button"
-                          onClick={() => setActivePartnerId(partner.id)}
-                          className={`w-full text-left p-3.5 flex items-center gap-3 transition-colors ${
+                          onClick={() => {
+                            setActivePartnerId(partner.id);
+                            setMobileView("chat");
+                          }}
+                          className={`w-full text-left p-3.5 flex items-center gap-3 transition-colors cursor-pointer ${
                             isActive ? "bg-blue-50" : "hover:bg-gray-100"
                           }`}
                         >
-                          <MemberAvatar
-                            src={partner.avatar_url}
-                            name={partner.display_name || partner.username}
-                            sizeClass="w-10 h-10 text-sm"
-                          />
+                          <Link
+                            href={`/members/${partner.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            title={`View ${partner.display_name || "Member"} profile`}
+                            className="shrink-0 hover:opacity-85 transition-opacity"
+                          >
+                            <MemberAvatar
+                              src={partner.avatar_url}
+                              name={partner.display_name || partner.username}
+                              sizeClass="w-10 h-10 text-sm"
+                            />
+                          </Link>
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-bold text-sm text-gray-900 truncate">
@@ -833,7 +908,7 @@ export default function MessagesPage() {
                                   "Start a conversation"}
                             </p>
                           </div>
-                        </button>
+                        </div>
                       );
                     })
                   )
@@ -859,17 +934,28 @@ export default function MessagesPage() {
                     const isActive = org.id === activeGroupId;
 
                     return (
-                      <button
+                      <div
                         key={org.id}
-                        type="button"
-                        onClick={() => setActiveGroupId(org.id)}
-                        className={`w-full text-left p-3.5 flex items-center gap-3 transition-colors ${
+                        onClick={() => {
+                          setActiveGroupId(org.id);
+                          setMobileView("chat");
+                        }}
+                        className={`w-full text-left p-3.5 flex items-center gap-3 transition-colors cursor-pointer ${
                           isActive ? "bg-green-50" : "hover:bg-gray-100"
                         }`}
                       >
-                        <div className="w-10 h-10 rounded-full bg-green-100 text-green-800 font-bold text-sm flex items-center justify-center shrink-0">
+                        <Link
+                          href={
+                            node?.slug
+                              ? `/explore/${node.slug}`
+                              : "/organizations"
+                          }
+                          onClick={(e) => e.stopPropagation()}
+                          title={`View ${org.name}`}
+                          className="w-10 h-10 rounded-full bg-green-100 text-green-800 font-bold text-sm flex items-center justify-center shrink-0 hover:bg-green-200 transition-colors"
+                        >
                           {org.name.charAt(0).toUpperCase()}
-                        </div>
+                        </Link>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-bold text-sm text-gray-900 truncate">
@@ -896,7 +982,7 @@ export default function MessagesPage() {
                               : node?.name || org.org_type.replace(/_/g, " ")}
                           </p>
                         </div>
-                      </button>
+                      </div>
                     );
                   })
                 )}
@@ -904,35 +990,55 @@ export default function MessagesPage() {
             </div>
 
             {/* Right Panel */}
-            <div className="md:col-span-8 min-h-0 h-full overflow-hidden flex flex-col bg-[#f8f9fb]">
+            <div
+              className={`${
+                mobileView === "list" ? "hidden md:flex" : "flex"
+              } md:col-span-8 min-h-0 h-full overflow-hidden flex-col bg-[#f8f9fb]`}
+            >
               {(chatTab === "direct" && activePartner) ||
               (chatTab === "groups" && activeGroup) ? (
                 <>
                   {/* Conversation Header */}
                   {chatTab === "direct" && activePartner ? (
-                    <div className="p-4 bg-white border-b border-gray-200 flex items-center justify-between gap-3 shrink-0">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <MemberAvatar
-                          src={activePartner.avatar_url}
-                          name={
-                            activePartner.display_name || activePartner.username
-                          }
-                          sizeClass="w-10 h-10 text-sm"
-                        />
-                        <div className="min-w-0">
-                          <h2 className="font-bold text-gray-900 truncate">
-                            {activePartner.display_name || "Connected Member"}
-                          </h2>
-                          <p className="text-xs text-gray-500 truncate">
-                            {activePartner.profession
-                              ? `${activePartner.profession} • `
-                              : ""}
-                            {activePartner.is_diaspora ? "Diaspora" : "Homeland"}
-                            {activePartner.current_location
-                              ? ` (${activePartner.current_location})`
-                              : ""}
-                          </p>
-                        </div>
+                    <div className="p-3 sm:p-4 bg-white border-b border-gray-200 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+                      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setMobileView("list")}
+                          aria-label="Back to chats list"
+                          className="md:hidden -ml-1 rounded-xl p-2 text-gray-700 hover:bg-gray-100 font-bold shrink-0"
+                        >
+                          &larr;
+                        </button>
+                        <Link
+                          href={`/members/${activePartner.id}`}
+                          className="flex items-center gap-2.5 sm:gap-3 min-w-0 group"
+                        >
+                          <MemberAvatar
+                            src={activePartner.avatar_url}
+                            name={
+                              activePartner.display_name ||
+                              activePartner.username
+                            }
+                            sizeClass="w-10 h-10 text-sm"
+                          />
+                          <div className="min-w-0">
+                            <h2 className="font-bold text-gray-900 truncate group-hover:text-blue-700 group-hover:underline">
+                              {activePartner.display_name || "Connected Member"}
+                            </h2>
+                            <p className="text-[11px] sm:text-xs text-gray-500 truncate">
+                              {activePartner.profession
+                                ? `${activePartner.profession} • `
+                                : ""}
+                              {activePartner.is_diaspora
+                                ? "Diaspora"
+                                : "Homeland"}
+                              {activePartner.current_location
+                                ? ` (${activePartner.current_location})`
+                                : ""}
+                            </p>
+                          </div>
+                        </Link>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <button
@@ -980,25 +1086,44 @@ export default function MessagesPage() {
                       </div>
                     </div>
                   ) : activeGroup ? (
-                    <div className="p-4 bg-white border-b border-gray-200 flex items-center justify-between gap-3 shrink-0">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-full bg-green-100 text-green-800 font-bold flex items-center justify-center shrink-0">
-                          {activeGroup.name.charAt(0).toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <h2 className="font-bold text-gray-900 truncate">
-                            {activeGroup.name}
-                          </h2>
-                          <p className="text-xs text-gray-500 truncate">
-                            {unwrapRelation(activeGroup.lineage_nodes)?.name ||
-                              activeGroup.org_type.replace(/_/g, " ")}{" "}
-                            • Group Hall
-                          </p>
-                        </div>
+                    <div className="p-3 sm:p-4 bg-white border-b border-gray-200 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+                      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setMobileView("list")}
+                          aria-label="Back to chats list"
+                          className="md:hidden -ml-1 rounded-xl p-2 text-gray-700 hover:bg-gray-100 font-bold shrink-0"
+                        >
+                          &larr;
+                        </button>
+                        <Link
+                          href={
+                            unwrapRelation(activeGroup.lineage_nodes)?.slug
+                              ? `/explore/${
+                                  unwrapRelation(activeGroup.lineage_nodes)!.slug
+                                }`
+                              : "/organizations"
+                          }
+                          className="flex items-center gap-2.5 sm:gap-3 min-w-0 group"
+                        >
+                          <div className="w-10 h-10 rounded-full bg-green-100 text-green-800 font-bold flex items-center justify-center shrink-0 group-hover:bg-green-200 transition-colors">
+                            {activeGroup.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <h2 className="font-bold text-gray-900 truncate group-hover:text-green-700 group-hover:underline">
+                              {activeGroup.name}
+                            </h2>
+                            <p className="text-xs text-gray-500 truncate">
+                              {unwrapRelation(activeGroup.lineage_nodes)?.name ||
+                                activeGroup.org_type.replace(/_/g, " ")}{" "}
+                              &bull; Group Hall
+                            </p>
+                          </div>
+                        </Link>
                       </div>
                       <Link
                         href="/organizations"
-                        className="text-xs font-semibold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded-full shrink-0 hover:bg-green-100"
+                        className="hidden sm:inline-block text-xs font-semibold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded-full shrink-0 hover:bg-green-100"
                       >
                         Organization Room
                       </Link>
@@ -1093,16 +1218,19 @@ export default function MessagesPage() {
                             }`}
                           >
                             {!mine && (
-                              <div className="flex items-center gap-2 mb-1 px-1">
+                              <Link
+                                href={`/members/${msg.sender_id}`}
+                                className="inline-flex items-center gap-2 mb-1 px-1 group"
+                              >
                                 <MemberAvatar
                                   src={sender?.avatar_url}
                                   name={sender?.display_name}
                                   sizeClass="w-5 h-5 text-[10px]"
                                 />
-                                <span className="text-xs font-bold text-gray-700">
+                                <span className="text-xs font-bold text-gray-700 group-hover:text-blue-700 group-hover:underline">
                                   {sender?.display_name || "Member"}
                                 </span>
-                              </div>
+                              </Link>
                             )}
 
                             <div
