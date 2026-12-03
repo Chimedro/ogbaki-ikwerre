@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+@theme {
+  --color-background: rgb(249, 250, 251);
+  --color-foreground: rgb(17, 24, 39);
+}
+
+html,
+body {
+  color: var(--color-foreground);
+  background: var(--color-background);
+  overflow-x: clip;
+}
+
+.mask-fade-edges {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 12px,
+    black calc(100% - 12px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 12px,
+    black calc(100% - 12px),
+    transparent
+  );
+}

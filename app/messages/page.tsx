@@ -1,0 +1,1255 @@
+"use client";
+
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import Link from "next/link";
+import { createClient } from "@/lib/supabase/client";
+import { checkIsReviewer } from "@/lib/auth/roles";
+import { notifyUnreadSync } from "@/lib/unreadSync";
+import MemberAvatar from "@/components/ui/MemberAvatar";
+import { useCall } from "@/components/calls/CallProvider";
+import { audioBufferToWavBlob } from "@/lib/audio/audioUtils";
+import {
+  ChatAttachmentPreview,
+  formatFileSize,
+  uploadChatAttachment,
+} from "@/components/chat/ChatAttachment";
+import {
+  unwrapRelation,
+  type DirectMessage,
+  type MemberConnection,
+  type Organization,
+  type OrganizationMessage,
+  type Profile,
+} from "@/types/database";
+
+export default function MessagesPage() {
+  const supabase = useMemo(() => createClient(), []);
+  const { startCall, callActive } = useCall();
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [myName, setMyName] = useState("A community member");
+  const [myAvatar, setMyAvatar] = useState<string | null>(null);
+
+  const [partners, setPartners] = useState<Profile[]>([]);
+  const [messages, setMessages] = useState<DirectMessage[]>([]);
+
+  const [groups, setGroups] = useState<Organization[]>([]);
+  const [groupMessages, setGroupMessages] = useState<OrganizationMessage[]>([]);
+  const [orgReadMap, setOrgReadMap] = useState<Record<string, string>>({});
+
+  const [chatTab, setChatTab] = useState<"direct" | "groups">("direct");
+  const [activePartnerId, setActivePartnerId] = useState<string | null>(null);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+
+  const [sidebarSearch, setSidebarSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const [draft, setDraft] = useState("");
+  const [attachment, setAttachment] = useState<File | null>(null);
+  const [sending, setSending] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<BlobPart[]>([]);
+  const timerRef = useRef<number | null>(null);
+  const messageListRef = useRef<HTMLDivElement | null>(null);
+
+  const fetchChatData = useCallback(async () => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return {
+        userId: null,
+        myName: "Member",
+        myAvatar: null,
+        partners: [] as Profile[],
+        messages: [] as DirectMessage[],
+        groups: [] as Organization[],
+        groupMessages: [] as OrganizationMessage[],
+        initialTab: "direct" as "direct" | "groups",
+        initialPartnerId: null as string | null,
+        initialGroupId: null as string | null,
+      };
+    }
+
+    const isAdmin = await checkIsReviewer(supabase, user.id);
+
+    const [
+      { data: connData },
+      { data: msgData },
+      { data: myProfile },
+      { data: orgData },
+      { data: myMemberships },
+    ] = await Promise.all([
+      supabase
+        .from("member_connections")
+        .select("*")
+        .eq("status", "accepted")
+        .or(`requester_id.eq.${user.id},recipient_id.eq.${user.id}`),
+      supabase
+        .from("direct_messages")
+        .select("*")
+        .or(`sender_id.eq.${user.id},recipient_id.eq.${user.id}`)
+        .order("created_at", { ascending: true }),
+      supabase
+        .from("profiles")
+        .select("display_name, avatar_url")
+        .eq("id", user.id)
+        .maybeSingle(),
+      supabase
+        .from("organizations")
+        .select("*, lineage_nodes(name, slug)")
+        .order("name", { ascending: true }),
+      supabase
+        .from("organization_memberships")
+        .select("organization_id")
+        .eq("profile_id", user.id)
+        .eq("status", "active"),
+    ]);
+
+    const connectedIds = Array.from(
+      new Set(
+        ((connData as MemberConnection[] | null) ?? []).map((c) =>
+          c.requester_id === user.id ? c.recipient_id : c.requester_id
+        )
+      )
+    );
+
+    let partnerProfiles: Profile[] = [];
+    if (connectedIds.length > 0) {
+      const { data: profData } = await supabase
+        .from("profiles")
+        .select(
+          "id, display_name, username, avatar_url, bio, current_location, is_diaspora, profession"
+        )
+        .in("id", connectedIds)
+        .order("display_name", { ascending: true });
+      partnerProfiles = (profData as Profile[] | null) ?? [];
+    }
+
+    const joinedOrgSet = new Set(
+      (myMemberships ?? []).map(
+        (m: { organization_id: string }) => m.organization_id
+      )
+    );
+    const accessibleGroups = ((orgData as Organization[] | null) ?? []).filter(
+      (o) => isAdmin || joinedOrgSet.has(o.id)
+    );
+
+    let loadedGroupMsgs: OrganizationMessage[] = [];
+    const readMap: Record<string, string> = {};
+    if (accessibleGroups.length > 0) {
+      const [{ data: grpMsgData }, { data: readData }] = await Promise.all([
+        supabase
+          .from("organization_messages")
+          .select("*, profiles(display_name, avatar_url)")
+          .in(
+            "organization_id",
+            accessibleGroups.map((g) => g.id)
+          )
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("organization_chat_reads")
+          .select("organization_id, last_read_at")
+          .eq("profile_id", user.id),
+      ]);
+      loadedGroupMsgs = (grpMsgData as OrganizationMessage[] | null) ?? [];
+      (
+        (readData as
+          | { organization_id: string; last_read_at: string }[]
+          | null) ?? []
+      ).forEach((row) => {
+        readMap[row.organization_id] = row.last_read_at;
+      });
+    }
+
+    const params =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search)
+        : null;
+    const requestedWith = params?.get("with");
+    const requestedGroup = params?.get("group");
+
+    let initialTab: "direct" | "groups" = "direct";
+    const matchedPartner =
+      requestedWith && partnerProfiles.some((p) => p.id === requestedWith)
+        ? requestedWith
+        : partnerProfiles[0]?.id ?? null;
+    const matchedGroup =
+      requestedGroup && accessibleGroups.some((g) => g.id === requestedGroup)
+        ? requestedGroup
+        : accessibleGroups[0]?.id ?? null;
+
+    if (
+      (requestedGroup && matchedGroup === requestedGroup) ||
+      (!requestedWith && partnerProfiles.length === 0 && accessibleGroups.length > 0)
+    ) {
+      initialTab = "groups";
+    }
+
+    return {
+      userId: user.id,
+      myName:
+        myProfile?.display_name || user.email?.split("@")[0] || "Community Member",
+      myAvatar: myProfile?.avatar_url ?? null,
+      partners: partnerProfiles,
+      messages: (msgData as DirectMessage[] | null) ?? [],
+      groups: accessibleGroups,
+      groupMessages: loadedGroupMsgs,
+      orgReadMap: readMap,
+      initialTab,
+      initialPartnerId: matchedPartner,
+      initialGroupId: matchedGroup,
+    };
+  }, [supabase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchChatData().then((res) => {
+      if (cancelled) return;
+      setCurrentUserId(res.userId);
+      setMyName(res.myName);
+      setMyAvatar(res.myAvatar);
+      setPartners(res.partners);
+      setMessages(res.messages);
+      setGroups(res.groups);
+      setGroupMessages(res.groupMessages);
+      setOrgReadMap(res.orgReadMap ?? {});
+      setChatTab(res.initialTab);
+      setActivePartnerId(res.initialPartnerId);
+      setActiveGroupId(res.initialGroupId);
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchChatData]);
+
+  // Realtime subscription for DM + Organization Group Chats
+  useEffect(() => {
+    if (!currentUserId) return;
+    const channel = supabase
+      .channel(`ogbaki-chat-${currentUserId}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "direct_messages" },
+        (payload) => {
+          const msg = payload.new as DirectMessage;
+          if (
+            msg.sender_id !== currentUserId &&
+            msg.recipient_id !== currentUserId
+          ) {
+            return;
+          }
+          setMessages((prev) =>
+            prev.some((existing) => existing.id === msg.id)
+              ? prev
+              : [...prev, msg]
+          );
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "DELETE", schema: "public", table: "direct_messages" },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string }).id;
+          if (deletedId) {
+            setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "organization_messages" },
+        async (payload) => {
+          const incoming = payload.new as OrganizationMessage;
+          const { data: senderProf } = await supabase
+            .from("profiles")
+            .select("display_name, avatar_url")
+            .eq("id", incoming.sender_id)
+            .maybeSingle();
+
+          const enriched: OrganizationMessage = {
+            ...incoming,
+            profiles: senderProf ?? null,
+          };
+          setGroupMessages((prev) =>
+            prev.some((m) => m.id === enriched.id) ? prev : [...prev, enriched]
+          );
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "DELETE", schema: "public", table: "organization_messages" },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string }).id;
+          if (deletedId) {
+            setGroupMessages((prev) => prev.filter((m) => m.id !== deletedId));
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [supabase, currentUserId]);
+
+  // Mark unread DMs as read
+  const unreadActiveIds = useMemo(() => {
+    if (!currentUserId || chatTab !== "direct" || !activePartnerId) return [];
+    return messages
+      .filter(
+        (m) =>
+          m.sender_id === activePartnerId &&
+          m.recipient_id === currentUserId &&
+          !m.is_read
+      )
+      .map((m) => m.id);
+  }, [messages, currentUserId, chatTab, activePartnerId]);
+
+  useEffect(() => {
+    if (unreadActiveIds.length === 0) return;
+    let cancelled = false;
+    supabase
+      .from("direct_messages")
+      .update({ is_read: true })
+      .in("id", unreadActiveIds)
+      .then(({ error }) => {
+        if (cancelled || error) return;
+        const idSet = new Set(unreadActiveIds);
+        setMessages((prev) =>
+          prev.map((m) => (idSet.has(m.id) ? { ...m, is_read: true } : m))
+        );
+        notifyUnreadSync();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, unreadActiveIds]);
+
+  const activeGroupLatestUnreadAt = useMemo(() => {
+    if (!currentUserId || chatTab !== "groups" || !activeGroupId) return null;
+    const cutoff = new Date(
+      orgReadMap[activeGroupId] || "1970-01-01"
+    ).getTime();
+    let latest = 0;
+    for (const m of groupMessages) {
+      if (
+        m.organization_id === activeGroupId &&
+        m.sender_id !== currentUserId
+      ) {
+        const ts = new Date(m.created_at).getTime();
+        if (ts > cutoff && ts > latest) latest = ts;
+      }
+    }
+    return latest > 0 ? latest : null;
+  }, [currentUserId, chatTab, activeGroupId, orgReadMap, groupMessages]);
+
+  useEffect(() => {
+    if (!currentUserId || !activeGroupId || !activeGroupLatestUnreadAt) return;
+    let cancelled = false;
+    const readIso = new Date(
+      Math.max(Date.now(), activeGroupLatestUnreadAt)
+    ).toISOString();
+    supabase
+      .from("organization_chat_reads")
+      .upsert({
+        organization_id: activeGroupId,
+        profile_id: currentUserId,
+        last_read_at: readIso,
+      })
+      .then(({ error }) => {
+        if (cancelled || error) return;
+        setOrgReadMap((prev) => ({ ...prev, [activeGroupId]: readIso }));
+        notifyUnreadSync();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, currentUserId, activeGroupId, activeGroupLatestUnreadAt]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const activeDirectMessages = useMemo(() => {
+    if (!currentUserId || !activePartnerId) return [];
+    return messages.filter(
+      (m) =>
+        (m.sender_id === currentUserId && m.recipient_id === activePartnerId) ||
+        (m.sender_id === activePartnerId && m.recipient_id === currentUserId)
+    );
+  }, [messages, currentUserId, activePartnerId]);
+
+  const activeGroupMessages = useMemo(() => {
+    if (!activeGroupId) return [];
+    return groupMessages.filter((m) => m.organization_id === activeGroupId);
+  }, [groupMessages, activeGroupId]);
+
+  const shownMessageCount =
+    chatTab === "direct"
+      ? activeDirectMessages.length
+      : activeGroupMessages.length;
+
+  useEffect(() => {
+    const container = messageListRef.current;
+    if (!container) return;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: "smooth",
+    });
+  }, [shownMessageCount, chatTab, activePartnerId, activeGroupId]);
+
+  const startVoiceNote = async () => {
+    setFeedback(null);
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      setFeedback("Microphone recording is not supported in this browser.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+
+      const recorder = new MediaRecorder(stream);
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+
+        const rawBlob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+
+        let finalBlob: Blob = rawBlob;
+        let finalName = "voice-note.webm";
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          const ctx = new AudioCtx();
+          const decoded = await ctx.decodeAudioData(await rawBlob.arrayBuffer());
+          finalBlob = audioBufferToWavBlob(decoded);
+          finalName = "voice-note.wav";
+          await ctx.close();
+        } catch {
+          // Keep native recording if decodeAudioData fails
+        }
+
+        setAttachment(
+          new File([finalBlob], finalName, { type: finalBlob.type })
+        );
+      };
+
+      recorder.start();
+      setIsRecording(true);
+      setRecordSeconds(0);
+      timerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch (err) {
+      setFeedback(
+        err instanceof Error ? err.message : "Could not access microphone."
+      );
+    }
+  };
+
+  const stopVoiceNote = () => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setIsRecording(false);
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+    }
+  };
+
+  const handleSendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUserId) return;
+    if (!draft.trim() && !attachment) return;
+    if (chatTab === "direct" && !activePartnerId) return;
+    if (chatTab === "groups" && !activeGroupId) return;
+
+    setSending(true);
+    setFeedback(null);
+
+    try {
+      const uploadedMeta = attachment
+        ? await uploadChatAttachment(supabase, currentUserId, attachment)
+        : {
+            attachment_url: null,
+            attachment_name: null,
+            attachment_type: null,
+            attachment_size: null,
+          };
+
+      if (chatTab === "direct" && activePartnerId) {
+        const { data: inserted, error: insertError } = await supabase
+          .from("direct_messages")
+          .insert({
+            sender_id: currentUserId,
+            recipient_id: activePartnerId,
+            content: draft.trim() || null,
+            ...uploadedMeta,
+          })
+          .select("*")
+          .single();
+
+        if (insertError) throw insertError;
+
+        if (inserted) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === inserted.id)
+              ? prev
+              : [...prev, inserted as DirectMessage]
+          );
+        }
+
+        await supabase.from("notifications").insert({
+          recipient_id: activePartnerId,
+          actor_id: currentUserId,
+          type: "direct_message",
+          title: `New message from ${myName}`,
+          body:
+            draft.trim().slice(0, 90) ||
+            (uploadedMeta.attachment_name
+              ? `Shared ${uploadedMeta.attachment_name}`
+              : "Sent an attachment"),
+          link_url: `/messages?with=${currentUserId}`,
+        });
+      } else if (chatTab === "groups" && activeGroupId) {
+        const { data: inserted, error: insertError } = await supabase
+          .from("organization_messages")
+          .insert({
+            organization_id: activeGroupId,
+            sender_id: currentUserId,
+            content: draft.trim() || null,
+            ...uploadedMeta,
+          })
+          .select("*")
+          .single();
+
+        if (insertError) throw insertError;
+
+        if (inserted) {
+          const enriched: OrganizationMessage = {
+            ...(inserted as OrganizationMessage),
+            profiles: { display_name: myName, avatar_url: myAvatar },
+          };
+          setGroupMessages((prev) =>
+            prev.some((m) => m.id === enriched.id) ? prev : [...prev, enriched]
+          );
+        }
+      }
+
+      setDraft("");
+      setAttachment(null);
+    } catch (err) {
+      setFeedback(
+        err instanceof Error ? err.message : "Could not send message."
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleUnsendDirect = async (msgId: string) => {
+    const { error } = await supabase
+      .from("direct_messages")
+      .delete()
+      .eq("id", msgId);
+    if (!error) {
+      setMessages((prev) => prev.filter((m) => m.id !== msgId));
+    }
+  };
+
+  const handleDeleteGroupMsg = async (msgId: string) => {
+    const { error } = await supabase
+      .from("organization_messages")
+      .delete()
+      .eq("id", msgId);
+    if (!error) {
+      setGroupMessages((prev) => prev.filter((m) => m.id !== msgId));
+    }
+  };
+
+  const q = sidebarSearch.trim().toLowerCase();
+  const filteredPartners = partners.filter((p) => {
+    if (!q) return true;
+    return (
+      (p.display_name || "").toLowerCase().includes(q) ||
+      (p.username || "").toLowerCase().includes(q) ||
+      (p.current_location || "").toLowerCase().includes(q)
+    );
+  });
+
+  const filteredGroups = groups.filter((g) => {
+    if (!q) return true;
+    const node = unwrapRelation(g.lineage_nodes);
+    return (
+      g.name.toLowerCase().includes(q) ||
+      (node?.name || "").toLowerCase().includes(q)
+    );
+  });
+
+  const totalUnreadDirect = useMemo(
+    () =>
+      messages.filter(
+        (m) => m.recipient_id === currentUserId && !m.is_read
+      ).length,
+    [messages, currentUserId]
+  );
+
+  const unreadCountForOrg = useCallback(
+    (orgId: string) => {
+      const cutoff = new Date(orgReadMap[orgId] || "1970-01-01").getTime();
+      return groupMessages.filter(
+        (m) =>
+          m.organization_id === orgId &&
+          m.sender_id !== currentUserId &&
+          new Date(m.created_at).getTime() > cutoff
+      ).length;
+    },
+    [groupMessages, orgReadMap, currentUserId]
+  );
+
+  const totalUnreadGroups = useMemo(
+    () => groups.reduce((acc, g) => acc + unreadCountForOrg(g.id), 0),
+    [groups, unreadCountForOrg]
+  );
+
+  const activePartner =
+    partners.find((p) => p.id === activePartnerId) ?? null;
+  const activeGroup = groups.find((g) => g.id === activeGroupId) ?? null;
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#fcfaf5] flex items-center justify-center text-gray-500">
+        Opening private chat &amp; organization rooms...
+      </div>
+    );
+  }
+
+  if (!currentUserId) {
+    return (
+      <div className="min-h-screen bg-[#fcfaf5] flex items-center justify-center px-4">
+        <div className="max-w-md w-full bg-white p-8 rounded-2xl border border-gray-200 text-center space-y-4">
+          <h1 className="text-2xl font-bold text-gray-900">Member Messages</h1>
+          <p className="text-sm text-gray-600">
+            Sign in to chat privately with connections or join Organization
+            &amp; Family group chat rooms.
+          </p>
+          <Link
+            href="/auth"
+            className="inline-block rounded-xl bg-gray-900 px-6 py-2.5 text-sm font-semibold text-white hover:bg-gray-800"
+          >
+            Sign In
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const hasAnyChats = partners.length > 0 || groups.length > 0;
+
+  return (
+    <div className="min-h-screen bg-[#fcfaf5] py-5 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-6xl mx-auto space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+              Private &amp; Organization Messaging
+            </p>
+            <h1 className="text-3xl font-extrabold text-gray-900">
+              Ogbaki Chat Rooms
+            </h1>
+          </div>
+          <div className="flex flex-wrap gap-4 text-sm font-semibold">
+            <Link href="/connect" className="text-blue-700 hover:underline">
+              Member Network &rarr;
+            </Link>
+            <Link
+              href="/organizations"
+              className="text-green-700 hover:underline"
+            >
+              Organizations &rarr;
+            </Link>
+          </div>
+        </div>
+
+        {!hasAnyChats ? (
+          <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-12 text-center space-y-4">
+            <h2 className="text-lg font-bold text-gray-900">
+              No chats or organization rooms yet
+            </h2>
+            <p className="text-sm text-gray-600 max-w-md mx-auto">
+              Connect with kinsfolk to start 1-on-1 private chat, or join a
+              community organization to participate in its group room.
+            </p>
+            <div className="flex justify-center gap-3">
+              <Link
+                href="/connect"
+                className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+              >
+                Connect with Members
+              </Link>
+              <Link
+                href="/organizations"
+                className="rounded-xl bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-gray-800"
+              >
+                Join an Organization
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:grid-cols-12 h-[calc(100dvh-9.5rem)] min-h-[500px] md:h-[calc(100dvh-12rem)] max-h-[760px]">
+            {/* Left Sidebar */}
+            <div className="md:col-span-4 min-h-0 max-h-40 sm:max-h-48 md:max-h-none md:h-full overflow-hidden border-b md:border-b-0 md:border-r border-gray-200 flex flex-col bg-gray-50/50">
+              <div className="p-3 border-b border-gray-200 bg-white space-y-2.5 shrink-0">
+                <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setChatTab("direct")}
+                    className={`py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
+                      chatTab === "direct"
+                        ? "bg-white text-gray-900 shadow-xs"
+                        : "text-gray-600 hover:text-gray-900"
+                    }`}
+                  >
+                    <span>Direct ({partners.length})</span>
+                    {totalUnreadDirect > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[10px]">
+                        {totalUnreadDirect}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChatTab("groups")}
+                    className={`py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
+                      chatTab === "groups"
+                        ? "bg-white text-gray-900 shadow-xs"
+                        : "text-gray-600 hover:text-gray-900"
+                    }`}
+                  >
+                    <span>Groups ({groups.length})</span>
+                    {totalUnreadGroups > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-green-600 text-white text-[10px]">
+                        {totalUnreadGroups}
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  value={sidebarSearch}
+                  onChange={(e) => setSidebarSearch(e.target.value)}
+                  placeholder={
+                    chatTab === "direct"
+                      ? "Search connected members..."
+                      : "Search family / org rooms..."
+                  }
+                  className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm text-black focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="overflow-y-auto overscroll-contain flex-1 min-h-0 divide-y divide-gray-100">
+                {chatTab === "direct" ? (
+                  filteredPartners.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-gray-500">
+                      No connected members match.{" "}
+                      <Link href="/connect" className="text-blue-700 underline">
+                        Connect with kinsfolk
+                      </Link>
+                    </div>
+                  ) : (
+                    filteredPartners.map((partner) => {
+                      const partnerMsgs = messages.filter(
+                        (m) =>
+                          (m.sender_id === currentUserId &&
+                            m.recipient_id === partner.id) ||
+                          (m.sender_id === partner.id &&
+                            m.recipient_id === currentUserId)
+                      );
+                      const lastMsg = partnerMsgs[partnerMsgs.length - 1];
+                      const unread = partnerMsgs.filter(
+                        (m) => m.sender_id === partner.id && !m.is_read
+                      ).length;
+                      const isActive = partner.id === activePartnerId;
+
+                      return (
+                        <button
+                          key={partner.id}
+                          type="button"
+                          onClick={() => setActivePartnerId(partner.id)}
+                          className={`w-full text-left p-3.5 flex items-center gap-3 transition-colors ${
+                            isActive ? "bg-blue-50" : "hover:bg-gray-100"
+                          }`}
+                        >
+                          <MemberAvatar
+                            src={partner.avatar_url}
+                            name={partner.display_name || partner.username}
+                            sizeClass="w-10 h-10 text-sm"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-sm text-gray-900 truncate">
+                                {partner.display_name || "Connected Member"}
+                              </span>
+                              {unread > 0 && (
+                                <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold">
+                                  {unread}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-gray-500 truncate mt-0.5">
+                              {lastMsg
+                                ? lastMsg.content ||
+                                  (lastMsg.attachment_name
+                                    ? `📎 ${lastMsg.attachment_name}`
+                                    : "Attachment")
+                                : partner.current_location ||
+                                  "Start a conversation"}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )
+                ) : filteredGroups.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-gray-500">
+                    Join an organization in{" "}
+                    <Link
+                      href="/organizations"
+                      className="text-green-700 underline"
+                    >
+                      Organizations
+                    </Link>{" "}
+                    to unlock its family/community group chat room.
+                  </div>
+                ) : (
+                  filteredGroups.map((org) => {
+                    const node = unwrapRelation(org.lineage_nodes);
+                    const msgs = groupMessages.filter(
+                      (m) => m.organization_id === org.id
+                    );
+                    const lastMsg = msgs[msgs.length - 1];
+                    const orgUnread = unreadCountForOrg(org.id);
+                    const isActive = org.id === activeGroupId;
+
+                    return (
+                      <button
+                        key={org.id}
+                        type="button"
+                        onClick={() => setActiveGroupId(org.id)}
+                        className={`w-full text-left p-3.5 flex items-center gap-3 transition-colors ${
+                          isActive ? "bg-green-50" : "hover:bg-gray-100"
+                        }`}
+                      >
+                        <div className="w-10 h-10 rounded-full bg-green-100 text-green-800 font-bold text-sm flex items-center justify-center shrink-0">
+                          {org.name.charAt(0).toUpperCase()}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-sm text-gray-900 truncate">
+                              {org.name}
+                            </span>
+                            {orgUnread > 0 ? (
+                              <span className="px-2 py-0.5 rounded-full bg-green-600 text-white text-[10px] font-bold">
+                                {orgUnread}
+                              </span>
+                            ) : (
+                              msgs.length > 0 && (
+                                <span className="text-[10px] text-gray-400">
+                                  {msgs.length}
+                                </span>
+                              )
+                            )}
+                          </div>
+                          <p className="text-xs text-gray-500 truncate mt-0.5">
+                            {lastMsg
+                              ? lastMsg.content ||
+                                (lastMsg.attachment_name
+                                  ? `📎 ${lastMsg.attachment_name}`
+                                  : "Shared media")
+                              : node?.name || org.org_type.replace(/_/g, " ")}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Right Panel */}
+            <div className="md:col-span-8 min-h-0 h-full overflow-hidden flex flex-col bg-[#f8f9fb]">
+              {(chatTab === "direct" && activePartner) ||
+              (chatTab === "groups" && activeGroup) ? (
+                <>
+                  {/* Conversation Header */}
+                  {chatTab === "direct" && activePartner ? (
+                    <div className="p-4 bg-white border-b border-gray-200 flex items-center justify-between gap-3 shrink-0">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <MemberAvatar
+                          src={activePartner.avatar_url}
+                          name={
+                            activePartner.display_name || activePartner.username
+                          }
+                          sizeClass="w-10 h-10 text-sm"
+                        />
+                        <div className="min-w-0">
+                          <h2 className="font-bold text-gray-900 truncate">
+                            {activePartner.display_name || "Connected Member"}
+                          </h2>
+                          <p className="text-xs text-gray-500 truncate">
+                            {activePartner.profession
+                              ? `${activePartner.profession} • `
+                              : ""}
+                            {activePartner.is_diaspora ? "Diaspora" : "Homeland"}
+                            {activePartner.current_location
+                              ? ` (${activePartner.current_location})`
+                              : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={callActive}
+                          onClick={() =>
+                            void startCall({
+                              partnerId: activePartner.id,
+                              partnerName:
+                                activePartner.display_name ||
+                                activePartner.username ||
+                                "Connected Member",
+                              partnerAvatar: activePartner.avatar_url,
+                              mode: "audio",
+                            })
+                          }
+                          title="Start End-to-End Encrypted Audio Call"
+                          className="rounded-xl border border-gray-200 bg-gray-50 px-2.5 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-100 disabled:opacity-40"
+                        >
+                          📞 Call
+                        </button>
+                        <button
+                          type="button"
+                          disabled={callActive}
+                          onClick={() =>
+                            void startCall({
+                              partnerId: activePartner.id,
+                              partnerName:
+                                activePartner.display_name ||
+                                activePartner.username ||
+                                "Connected Member",
+                              partnerAvatar: activePartner.avatar_url,
+                              mode: "video",
+                            })
+                          }
+                          title="Start End-to-End Encrypted Video Call"
+                          className="rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-40"
+                        >
+                          📹 Video
+                        </button>
+                        <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-green-700 bg-green-50 border border-green-200 px-2.5 py-1 rounded-full">
+                          <span className="w-1.5 h-1.5 rounded-full bg-green-600 animate-pulse" />
+                          Connected DM
+                        </span>
+                      </div>
+                    </div>
+                  ) : activeGroup ? (
+                    <div className="p-4 bg-white border-b border-gray-200 flex items-center justify-between gap-3 shrink-0">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-full bg-green-100 text-green-800 font-bold flex items-center justify-center shrink-0">
+                          {activeGroup.name.charAt(0).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <h2 className="font-bold text-gray-900 truncate">
+                            {activeGroup.name}
+                          </h2>
+                          <p className="text-xs text-gray-500 truncate">
+                            {unwrapRelation(activeGroup.lineage_nodes)?.name ||
+                              activeGroup.org_type.replace(/_/g, " ")}{" "}
+                            • Group Hall
+                          </p>
+                        </div>
+                      </div>
+                      <Link
+                        href="/organizations"
+                        className="text-xs font-semibold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded-full shrink-0 hover:bg-green-100"
+                      >
+                        Organization Room
+                      </Link>
+                    </div>
+                  ) : null}
+
+                  {/* Scrollable Messages */}
+                  <div
+                    ref={messageListRef}
+                    className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
+                  >
+                    {chatTab === "direct" ? (
+                      activeDirectMessages.length === 0 ? (
+                        <div className="h-full flex items-center justify-center text-center text-sm text-gray-500 px-6">
+                          Say hello to{" "}
+                          {activePartner?.display_name || "your connection"}!
+                          Share messages, family photos, documents, videos, or
+                          voice notes below.
+                        </div>
+                      ) : (
+                        activeDirectMessages.map((msg) => {
+                          const mine = msg.sender_id === currentUserId;
+                          return (
+                            <div
+                              key={msg.id}
+                              className={`flex flex-col ${
+                                mine ? "items-end" : "items-start"
+                              }`}
+                            >
+                              <div
+                                className={`max-w-[85%] sm:max-w-[75%] rounded-2xl px-4 py-3 shadow-xs space-y-2 ${
+                                  mine
+                                    ? "bg-blue-600 text-white"
+                                    : "bg-white border border-gray-200 text-gray-900"
+                                }`}
+                              >
+                                {msg.attachment_url && (
+                                  <ChatAttachmentPreview
+                                    url={msg.attachment_url}
+                                    name={msg.attachment_name}
+                                    type={msg.attachment_type}
+                                    size={msg.attachment_size}
+                                    mine={mine}
+                                  />
+                                )}
+                                {msg.content && (
+                                  <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">
+                                    {msg.content}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 mt-1 px-1 text-[10px] text-gray-400">
+                                <span>
+                                  {new Date(msg.created_at).toLocaleTimeString(
+                                    [],
+                                    { hour: "2-digit", minute: "2-digit" }
+                                  )}
+                                </span>
+                                {mine && (
+                                  <>
+                                    <span>{msg.is_read ? "• Read" : ""}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUnsendDirect(msg.id)}
+                                      className="hover:text-red-500"
+                                    >
+                                      Unsend
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )
+                    ) : activeGroupMessages.length === 0 ? (
+                      <div className="h-full flex items-center justify-center text-center text-sm text-gray-500 px-6">
+                        Welcome to the{" "}
+                        <strong className="mx-1">{activeGroup?.name}</strong>{" "}
+                        group room! Coordinate meetings, share flyers/documents,
+                        or post family updates with fellow members.
+                      </div>
+                    ) : (
+                      activeGroupMessages.map((msg) => {
+                        const mine = msg.sender_id === currentUserId;
+                        const sender = unwrapRelation(msg.profiles);
+                        return (
+                          <div
+                            key={msg.id}
+                            className={`flex flex-col ${
+                              mine ? "items-end" : "items-start"
+                            }`}
+                          >
+                            {!mine && (
+                              <div className="flex items-center gap-2 mb-1 px-1">
+                                <MemberAvatar
+                                  src={sender?.avatar_url}
+                                  name={sender?.display_name}
+                                  sizeClass="w-5 h-5 text-[10px]"
+                                />
+                                <span className="text-xs font-bold text-gray-700">
+                                  {sender?.display_name || "Member"}
+                                </span>
+                              </div>
+                            )}
+
+                            <div
+                              className={`max-w-[85%] sm:max-w-[75%] rounded-2xl px-4 py-3 shadow-xs space-y-2 ${
+                                mine
+                                  ? "bg-green-700 text-white"
+                                  : "bg-white border border-gray-200 text-gray-900"
+                              }`}
+                            >
+                              {msg.attachment_url && (
+                                <ChatAttachmentPreview
+                                  url={msg.attachment_url}
+                                  name={msg.attachment_name}
+                                  type={msg.attachment_type}
+                                  size={msg.attachment_size}
+                                  mine={mine}
+                                />
+                              )}
+                              {msg.content && (
+                                <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">
+                                  {msg.content}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 mt-1 px-1 text-[10px] text-gray-400">
+                              <span>
+                                {new Date(msg.created_at).toLocaleTimeString(
+                                  [],
+                                  { hour: "2-digit", minute: "2-digit" }
+                                )}
+                              </span>
+                              {mine && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteGroupMsg(msg.id)}
+                                  className="hover:text-red-500"
+                                >
+                                  Delete
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Composer */}
+                  <form
+                    onSubmit={handleSendMessage}
+                    className="p-3 sm:p-4 bg-white border-t border-gray-200 space-y-2.5 shrink-0"
+                  >
+                    {feedback && (
+                      <p className="text-xs text-red-600 font-medium">
+                        {feedback}
+                      </p>
+                    )}
+
+                    {attachment && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-900">
+                        <span className="truncate font-medium">
+                          Ready to send: {attachment.name} (
+                          {formatFileSize(attachment.size)})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAttachment(null)}
+                          className="font-bold text-red-600 hover:underline shrink-0"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="cursor-pointer rounded-xl border border-gray-300 bg-gray-50 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 shrink-0">
+                        📎 File / Media
+                        <input
+                          type="file"
+                          accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip"
+                          onChange={(e) => {
+                            const picked = e.target.files?.[0] ?? null;
+                            if (picked) setAttachment(picked);
+                            e.target.value = "";
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {!isRecording ? (
+                        <button
+                          type="button"
+                          onClick={startVoiceNote}
+                          className="rounded-xl border border-gray-300 bg-gray-50 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 shrink-0"
+                        >
+                          🎙 Voice
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={stopVoiceNote}
+                          className="rounded-xl bg-red-600 px-3 py-2 text-xs font-semibold text-white animate-pulse shrink-0"
+                        >
+                          Stop ({recordSeconds}s)
+                        </button>
+                      )}
+
+                      <input
+                        type="text"
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        placeholder={
+                          chatTab === "direct"
+                            ? `Message ${
+                                activePartner?.display_name || "connection"
+                              }...`
+                            : `Message ${activeGroup?.name || "group"}...`
+                        }
+                        className="flex-1 min-w-[130px] sm:min-w-[180px] rounded-xl border border-gray-300 px-3.5 py-2 text-sm text-black focus:border-blue-600 focus:outline-none"
+                      />
+
+                      <button
+                        type="submit"
+                        disabled={sending || (!draft.trim() && !attachment)}
+                        className={`rounded-xl px-5 py-2 text-sm font-semibold text-white disabled:opacity-50 shrink-0 ${
+                          chatTab === "groups"
+                            ? "bg-green-700 hover:bg-green-800"
+                            : "bg-blue-600 hover:bg-blue-700"
+                        }`}
+                      >
+                        {sending ? "Sending..." : "Send"}
+                      </button>
+                    </div>
+                  </form>
+                </>
+              ) : (
+                <div className="flex-1 flex items-center justify-center text-gray-500 text-sm px-6 text-center">
+                  {chatTab === "direct"
+                    ? "Select a connected member on the left to start chatting."
+                    : "Select an organization group room on the left to view messages."}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
