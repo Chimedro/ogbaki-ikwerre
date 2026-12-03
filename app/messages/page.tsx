@@ -94,11 +94,18 @@ export default function MessagesPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [isRecording, setIsRecording] = useState(false);
+  const [isRecordingPaused, setIsRecordingPaused] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<number | null>(null);
+  const voiceActionRef = useRef<"discard" | "send">("discard");
+  const voiceTargetRef = useRef<{
+    tab: "direct" | "groups";
+    partnerId: string | null;
+    groupId: string | null;
+  } | null>(null);
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -517,7 +524,11 @@ export default function MessagesPage() {
 
   useEffect(() => {
     return () => {
+      voiceActionRef.current = "discard";
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        recorderRef.current.stop();
+      }
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
@@ -550,94 +561,17 @@ export default function MessagesPage() {
     });
   }, [shownMessageCount, chatTab, activePartnerId, activeGroupId]);
 
-  const startVoiceNote = async () => {
-    setFeedback(null);
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices?.getUserMedia
-    ) {
-      setFeedback("Microphone recording is not supported in this browser.");
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      chunksRef.current = [];
-
-      const recorder = new MediaRecorder(stream);
-      recorderRef.current = recorder;
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
-
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-
-        const rawBlob = new Blob(chunksRef.current, {
-          type: recorder.mimeType || "audio/webm",
-        });
-
-        let finalBlob: Blob = rawBlob;
-        let finalName = "voice-note.webm";
-        try {
-          const AudioCtx =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext: typeof AudioContext })
-              .webkitAudioContext;
-          const ctx = new AudioCtx();
-          const decoded = await ctx.decodeAudioData(await rawBlob.arrayBuffer());
-          finalBlob = audioBufferToWavBlob(decoded);
-          finalName = "voice-note.wav";
-          await ctx.close();
-        } catch {
-          // Keep native recording if decodeAudioData fails
-        }
-
-        setAttachment(
-          new File([finalBlob], finalName, { type: finalBlob.type })
-        );
-      };
-
-      recorder.start();
-      setIsRecording(true);
-      setRecordSeconds(0);
-      timerRef.current = window.setInterval(() => {
-        setRecordSeconds((s) => s + 1);
-      }, 1000);
-    } catch (err) {
-      setFeedback(
-        err instanceof Error ? err.message : "Could not access microphone."
-      );
-    }
-  };
-
-  const stopVoiceNote = () => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    setIsRecording(false);
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
-      recorderRef.current.stop();
-    }
-  };
-
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentUserId) return;
-    if (!draft.trim() && !attachment) return;
-    if (chatTab === "direct" && !activePartnerId) return;
-    if (chatTab === "groups" && !activeGroupId) return;
-
-    setSending(true);
-    setFeedback(null);
-
-    try {
-      const uploadedMeta = attachment
-        ? await uploadChatAttachment(supabase, currentUserId, attachment)
+  const dispatchMessagePayload = useCallback(
+    async (
+      textContent: string | null,
+      fileToSend: File | null,
+      targetTab: "direct" | "groups",
+      partnerId: string | null,
+      groupId: string | null
+    ) => {
+      if (!currentUserId) return;
+      const uploadedMeta = fileToSend
+        ? await uploadChatAttachment(supabase, currentUserId, fileToSend)
         : {
             attachment_url: null,
             attachment_name: null,
@@ -645,13 +579,13 @@ export default function MessagesPage() {
             attachment_size: null,
           };
 
-      if (chatTab === "direct" && activePartnerId) {
+      if (targetTab === "direct" && partnerId) {
         const { data: inserted, error: insertError } = await supabase
           .from("direct_messages")
           .insert({
             sender_id: currentUserId,
-            recipient_id: activePartnerId,
-            content: draft.trim() || null,
+            recipient_id: partnerId,
+            content: textContent,
             ...uploadedMeta,
           })
           .select("*")
@@ -668,24 +602,26 @@ export default function MessagesPage() {
         }
 
         await supabase.from("notifications").insert({
-          recipient_id: activePartnerId,
+          recipient_id: partnerId,
           actor_id: currentUserId,
           type: "direct_message",
           title: `New message from ${myName}`,
           body:
-            draft.trim().slice(0, 90) ||
-            (uploadedMeta.attachment_name
+            (textContent || "").slice(0, 90) ||
+            (uploadedMeta.attachment_type === "audio"
+              ? "Sent a voice note"
+              : uploadedMeta.attachment_name
               ? `Shared ${uploadedMeta.attachment_name}`
               : "Sent an attachment"),
           link_url: `/messages?with=${currentUserId}`,
         });
-      } else if (chatTab === "groups" && activeGroupId) {
+      } else if (targetTab === "groups" && groupId) {
         const { data: inserted, error: insertError } = await supabase
           .from("organization_messages")
           .insert({
-            organization_id: activeGroupId,
+            organization_id: groupId,
             sender_id: currentUserId,
-            content: draft.trim() || null,
+            content: textContent,
             ...uploadedMeta,
           })
           .select("*")
@@ -703,6 +639,180 @@ export default function MessagesPage() {
           );
         }
       }
+    },
+    [currentUserId, myAvatar, myName, supabase]
+  );
+
+  const startVoiceNote = async () => {
+    setFeedback(null);
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      setFeedback("Microphone recording is not supported in this browser.");
+      return;
+    }
+
+    voiceTargetRef.current = {
+      tab: chatTab === "groups" ? "groups" : "direct",
+      partnerId: activePartnerId,
+      groupId: activeGroupId,
+    };
+    voiceActionRef.current = "discard";
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+
+      const recorder = new MediaRecorder(stream);
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        recorderRef.current = null;
+
+        const action = voiceActionRef.current;
+        const target = voiceTargetRef.current;
+        const capturedChunks = [...chunksRef.current];
+        chunksRef.current = [];
+
+        if (action !== "send" || !target) {
+          setSending(false);
+          return;
+        }
+
+        const rawBlob = new Blob(capturedChunks, {
+          type: recorder.mimeType || "audio/webm",
+        });
+
+        if (rawBlob.size === 0) {
+          setSending(false);
+          setFeedback("Recording was empty. Hold a moment and try again.");
+          return;
+        }
+
+        let finalBlob: Blob = rawBlob;
+        let finalName = "voice-note.webm";
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          const ctx = new AudioCtx();
+          const decoded = await ctx.decodeAudioData(await rawBlob.arrayBuffer());
+          finalBlob = audioBufferToWavBlob(decoded);
+          finalName = "voice-note.wav";
+          await ctx.close();
+        } catch {
+          // Keep native recording if decodeAudioData fails
+        }
+
+        try {
+          const voiceFile = new File([finalBlob], finalName, {
+            type: finalBlob.type,
+          });
+          await dispatchMessagePayload(
+            null,
+            voiceFile,
+            target.tab,
+            target.partnerId,
+            target.groupId
+          );
+        } catch (err) {
+          setFeedback(
+            err instanceof Error ? err.message : "Could not send voice note."
+          );
+        } finally {
+          setSending(false);
+        }
+      };
+
+      recorder.start();
+      setIsRecording(true);
+      setIsRecordingPaused(false);
+      setRecordSeconds(0);
+      timerRef.current = window.setInterval(() => {
+        if (recorderRef.current?.state === "recording") {
+          setRecordSeconds((s) => s + 1);
+        }
+      }, 1000);
+    } catch (err) {
+      setFeedback(
+        err instanceof Error ? err.message : "Could not access microphone."
+      );
+    }
+  };
+
+  const cancelVoiceNote = () => {
+    voiceActionRef.current = "discard";
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setIsRecording(false);
+    setIsRecordingPaused(false);
+    setRecordSeconds(0);
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+    } else {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+  };
+
+  const togglePauseVoiceNote = () => {
+    const rec = recorderRef.current;
+    if (!rec) return;
+    if (rec.state === "recording" && typeof rec.pause === "function") {
+      rec.pause();
+      setIsRecordingPaused(true);
+    } else if (rec.state === "paused" && typeof rec.resume === "function") {
+      rec.resume();
+      setIsRecordingPaused(false);
+    }
+  };
+
+  const sendVoiceNote = () => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    voiceActionRef.current = "send";
+    setIsRecording(false);
+    setIsRecordingPaused(false);
+    setRecordSeconds(0);
+    setSending(true);
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+    } else {
+      setSending(false);
+    }
+  };
+
+  const handleSendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUserId) return;
+    if (!draft.trim() && !attachment) return;
+    if (chatTab === "direct" && !activePartnerId) return;
+    if (chatTab === "groups" && !activeGroupId) return;
+
+    setSending(true);
+    setFeedback(null);
+
+    try {
+      await dispatchMessagePayload(
+        draft.trim() || null,
+        attachment,
+        chatTab === "groups" ? "groups" : "direct",
+        activePartnerId,
+        activeGroupId
+      );
 
       setDraft("");
       setAttachment(null);
@@ -1481,85 +1591,218 @@ export default function MessagesPage() {
                       </div>
                     )}
 
-                    <div className="flex items-end gap-1.5 sm:gap-2 min-w-0">
-                      <label
-                        title="Attach photo, video, audio, or file"
-                        aria-label="Attach photo, video, audio, or file"
-                        className="cursor-pointer w-10 h-10 rounded-full border border-gray-300 bg-white flex items-center justify-center text-base text-gray-700 hover:bg-gray-100 shrink-0"
-                      >
-                        📎
-                        <input
-                          type="file"
-                          accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip"
+                    {isRecording ? (
+                      <div className="flex items-center justify-between gap-3 w-full md:w-auto md:min-w-[360px] md:ml-auto bg-white rounded-full px-2 py-1.5 border border-gray-200 shadow-xs">
+                        {/* Left end: Delete (Trash symbol) */}
+                        <button
+                          type="button"
+                          onClick={cancelVoiceNote}
+                          title="Delete recording"
+                          aria-label="Delete recording"
+                          className="w-10 h-10 rounded-full text-gray-500 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors shrink-0"
+                        >
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="w-5 h-5"
+                          >
+                            <path d="M3 6h18" />
+                            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                            <path d="M10 11v6" />
+                            <path d="M14 11v6" />
+                          </svg>
+                        </button>
+
+                        {/* Middle: Recording indicator + Timer + Pause/Resume symbol */}
+                        <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-2 text-sm font-semibold text-gray-800 tabular-nums">
+                            <span
+                              className={`w-2.5 h-2.5 rounded-full ${
+                                isRecordingPaused
+                                  ? "bg-amber-500"
+                                  : "bg-red-600 animate-pulse"
+                              }`}
+                            />
+                            <span>
+                              {Math.floor(recordSeconds / 60)}:
+                              {String(recordSeconds % 60).padStart(2, "0")}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={togglePauseVoiceNote}
+                            title={
+                              isRecordingPaused
+                                ? "Resume recording"
+                                : "Pause recording"
+                            }
+                            aria-label={
+                              isRecordingPaused
+                                ? "Resume recording"
+                                : "Pause recording"
+                            }
+                            className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                              isRecordingPaused
+                                ? "bg-red-50 text-red-600 hover:bg-red-100"
+                                : "bg-gray-100 text-gray-800 hover:bg-gray-200"
+                            }`}
+                          >
+                            {isRecordingPaused ? (
+                              <svg
+                                viewBox="0 0 24 24"
+                                fill="currentColor"
+                                className="w-5 h-5"
+                              >
+                                <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Z" />
+                                <path d="M19 11a1 1 0 1 0-2 0 5 5 0 0 1-10 0 1 1 0 1 0-2 0 7 7 0 0 0 6 6.92V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.08A7 7 0 0 0 19 11Z" />
+                              </svg>
+                            ) : (
+                              <svg
+                                viewBox="0 0 24 24"
+                                fill="currentColor"
+                                className="w-5 h-5"
+                              >
+                                <rect x="6" y="5" width="4" height="14" rx="1" />
+                                <rect x="14" y="5" width="4" height="14" rx="1" />
+                              </svg>
+                            )}
+                          </button>
+                        </div>
+
+                        {/* Right end: Send arrow symbol */}
+                        <button
+                          type="button"
+                          onClick={sendVoiceNote}
+                          title="Send voice note"
+                          aria-label="Send voice note"
+                          className={`w-10 h-10 rounded-full text-white flex items-center justify-center shadow-xs transition-colors shrink-0 ${
+                            chatTab === "groups"
+                              ? "bg-green-700 hover:bg-green-800"
+                              : "bg-blue-600 hover:bg-blue-700"
+                          }`}
+                        >
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="currentColor"
+                            className="w-5 h-5 translate-x-[1px]"
+                          >
+                            <path d="M3.4 20.4 21.85 12.65a1 1 0 0 0 0-1.84L3.4 3.06a1 1 0 0 0-1.39 1.07L3.2 10.5l10.3 1.23-10.3 1.23-1.19 6.37a1 1 0 0 0 1.39 1.07Z" />
+                          </svg>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-end gap-2 min-w-0">
+                        <label
+                          title="Attach photo, video, audio, or file"
+                          aria-label="Attach photo, video, audio, or file"
+                          className="cursor-pointer w-10 h-10 rounded-full border border-gray-300 bg-white flex items-center justify-center text-gray-700 hover:bg-gray-100 shrink-0"
+                        >
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="w-5 h-5"
+                          >
+                            <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                          </svg>
+                          <input
+                            type="file"
+                            accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip"
+                            onChange={(e) => {
+                              const picked = e.target.files?.[0] ?? null;
+                              if (picked) setAttachment(picked);
+                              e.target.value = "";
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+
+                        <textarea
+                          ref={composerRef}
+                          rows={1}
+                          value={draft}
                           onChange={(e) => {
-                            const picked = e.target.files?.[0] ?? null;
-                            if (picked) setAttachment(picked);
-                            e.target.value = "";
+                            setDraft(e.target.value);
+                            resizeComposer();
                           }}
-                          className="hidden"
-                        />
-                      </label>
-
-                      {!isRecording ? (
-                        <button
-                          type="button"
-                          onClick={startVoiceNote}
-                          title="Record voice note"
-                          aria-label="Record voice note"
-                          className="w-10 h-10 rounded-full border border-gray-300 bg-white flex items-center justify-center text-base text-gray-700 hover:bg-gray-100 shrink-0"
-                        >
-                          🎙
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={stopVoiceNote}
-                          className="h-10 rounded-full bg-red-600 px-3 text-xs font-bold text-white animate-pulse shrink-0"
-                        >
-                          ■ {recordSeconds}s
-                        </button>
-                      )}
-
-                      <textarea
-                        ref={composerRef}
-                        rows={1}
-                        value={draft}
-                        onChange={(e) => {
-                          setDraft(e.target.value);
-                          resizeComposer();
-                        }}
-                        onKeyDown={(e) => {
-                          if (
-                            !isMobileScreen &&
-                            e.key === "Enter" &&
-                            !e.shiftKey
-                          ) {
-                            e.preventDefault();
-                            e.currentTarget.form?.requestSubmit();
+                          onKeyDown={(e) => {
+                            if (
+                              !isMobileScreen &&
+                              e.key === "Enter" &&
+                              !e.shiftKey
+                            ) {
+                              e.preventDefault();
+                              e.currentTarget.form?.requestSubmit();
+                            }
+                          }}
+                          placeholder={
+                            chatTab === "direct"
+                              ? `Message ${
+                                  activePartner?.display_name || "connection"
+                                }...`
+                              : `Message ${activeGroup?.name || "group"}...`
                           }
-                        }}
-                        placeholder={
-                          chatTab === "direct"
-                            ? `Message ${
-                                activePartner?.display_name || "connection"
-                              }...`
-                            : `Message ${activeGroup?.name || "group"}...`
-                        }
-                        className="flex-1 min-w-0 w-full rounded-2xl border border-gray-300 bg-white px-3.5 py-2.5 text-[16px] leading-[1.35] text-black resize-none overflow-y-auto min-h-[44px] max-h-[144px] focus:border-blue-600 focus:outline-none"
-                      />
+                          className="flex-1 min-w-0 w-full rounded-2xl border border-gray-300 bg-white px-3.5 py-2.5 text-[16px] leading-[1.35] text-black resize-none overflow-y-auto min-h-[44px] max-h-[144px] focus:border-blue-600 focus:outline-none"
+                        />
 
-                      <button
-                        type="submit"
-                        disabled={sending || (!draft.trim() && !attachment)}
-                        className={`h-10 rounded-full px-4 text-sm font-bold text-white disabled:opacity-45 shrink-0 ${
-                          chatTab === "groups"
-                            ? "bg-green-700 hover:bg-green-800"
-                            : "bg-blue-600 hover:bg-blue-700"
-                        }`}
-                      >
-                        {sending ? "..." : "Send"}
-                      </button>
-                    </div>
+                        {draft.trim() || attachment ? (
+                          <button
+                            type="submit"
+                            disabled={sending}
+                            title="Send message"
+                            aria-label="Send message"
+                            className={`w-10 h-10 rounded-full text-white flex items-center justify-center disabled:opacity-50 shrink-0 shadow-xs transition-colors ${
+                              chatTab === "groups"
+                                ? "bg-green-700 hover:bg-green-800"
+                                : "bg-blue-600 hover:bg-blue-700"
+                            }`}
+                          >
+                            {sending ? (
+                              <span className="w-4 h-4 rounded-full border-2 border-white/40 border-t-white animate-spin" />
+                            ) : (
+                              <svg
+                                viewBox="0 0 24 24"
+                                fill="currentColor"
+                                className="w-5 h-5 translate-x-[1px]"
+                              >
+                                <path d="M3.4 20.4 21.85 12.65a1 1 0 0 0 0-1.84L3.4 3.06a1 1 0 0 0-1.39 1.07L3.2 10.5l10.3 1.23-10.3 1.23-1.19 6.37a1 1 0 0 0 1.39 1.07Z" />
+                              </svg>
+                            )}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={startVoiceNote}
+                            disabled={sending}
+                            title="Record voice note"
+                            aria-label="Record voice note"
+                            className={`w-10 h-10 rounded-full text-white flex items-center justify-center disabled:opacity-50 shrink-0 shadow-xs transition-colors ${
+                              chatTab === "groups"
+                                ? "bg-green-700 hover:bg-green-800"
+                                : "bg-blue-600 hover:bg-blue-700"
+                            }`}
+                          >
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="currentColor"
+                              className="w-5 h-5"
+                            >
+                              <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Z" />
+                              <path d="M19 11a1 1 0 1 0-2 0 5 5 0 0 1-10 0 1 1 0 1 0-2 0 7 7 0 0 0 6 6.92V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.08A7 7 0 0 0 19 11Z" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </form>
                 </>
               ) : chatTab === "status" ? (
