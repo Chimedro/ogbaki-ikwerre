@@ -550,3 +550,30 @@ export interface YouthCheer {
   profile_id: string;
   created_at: string;
 }
+
+export type MemberStatusType = "text" | "image" | "video" | "link";
+export type MemberStatusVisibility = "connections" | "community";
+
+export interface MemberStatus {
+  id: string;
+  author_id: string;
+  status_type: MemberStatusType;
+  text_content: string | null;
+  background_color: string;
+  media_url: string | null;
+  media_name: string | null;
+  media_size: number | null;
+  link_url: string | null;
+  link_title: string | null;
+  visibility: MemberStatusVisibility;
+  created_at: string;
+  expires_at: string;
+  profiles?: Relation<Pick<Profile, "id" | "display_name" | "avatar_url" | "is_diaspora">>;
+}
+
+export interface MemberStatusView {
+  status_id: string;
+  viewer_id: string;
+  viewed_at: string;
+  profiles?: Relation<Pick<Profile, "id" | "display_name" | "avatar_url">>;
+}

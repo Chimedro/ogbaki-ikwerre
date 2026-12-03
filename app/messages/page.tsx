@@ -20,10 +20,21 @@ import {
   formatFileSize,
   uploadChatAttachment,
 } from "@/components/chat/ChatAttachment";
+import StatusComposerModal from "@/components/chat/StatusComposerModal";
+import StatusViewerModal from "@/components/chat/StatusViewerModal";
+import {
+  StatusStrip,
+  StatusTabList,
+} from "@/components/chat/StatusUpdatesPanel";
+import {
+  groupStatusesByAuthor,
+  type StatusAuthorGroup,
+} from "@/components/chat/statusUtils";
 import {
   unwrapRelation,
   type DirectMessage,
   type MemberConnection,
+  type MemberStatus,
   type Organization,
   type OrganizationMessage,
   type Profile,
@@ -58,7 +69,19 @@ export default function MessagesPage() {
   const [groupMessages, setGroupMessages] = useState<OrganizationMessage[]>([]);
   const [orgReadMap, setOrgReadMap] = useState<Record<string, string>>({});
 
-  const [chatTab, setChatTab] = useState<"direct" | "groups">("direct");
+  const [statuses, setStatuses] = useState<MemberStatus[]>([]);
+  const [viewedStatusIds, setViewedStatusIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [nowMs, setNowMs] = useState<number>(0);
+  const [showStatusComposer, setShowStatusComposer] = useState(false);
+  const [viewerTarget, setViewerTarget] = useState<
+    { mode: "mine" } | { mode: "friends"; index: number } | null
+  >(null);
+
+  const [chatTab, setChatTab] = useState<"direct" | "groups" | "status">(
+    "direct"
+  );
   const [activePartnerId, setActivePartnerId] = useState<string | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
 
@@ -92,9 +115,13 @@ export default function MessagesPage() {
         messages: [] as DirectMessage[],
         groups: [] as Organization[],
         groupMessages: [] as OrganizationMessage[],
-        initialTab: "direct" as "direct" | "groups",
+        orgReadMap: {} as Record<string, string>,
+        statuses: [] as MemberStatus[],
+        viewedStatusIds: [] as string[],
+        initialTab: "direct" as "direct" | "groups" | "status",
         initialPartnerId: null as string | null,
         initialGroupId: null as string | null,
+        hasDeepLink: false,
       };
     }
 
@@ -106,6 +133,8 @@ export default function MessagesPage() {
       { data: myProfile },
       { data: orgData },
       { data: myMemberships },
+      { data: statusData },
+      { data: statusViewData },
     ] = await Promise.all([
       supabase
         .from("member_connections")
@@ -131,6 +160,15 @@ export default function MessagesPage() {
         .select("organization_id")
         .eq("profile_id", user.id)
         .eq("status", "active"),
+      supabase
+        .from("member_statuses")
+        .select("*, profiles(id, display_name, avatar_url, is_diaspora)")
+        .gt("expires_at", new Date().toISOString())
+        .order("created_at", { ascending: true }),
+      supabase
+        .from("member_status_views")
+        .select("status_id")
+        .eq("viewer_id", user.id),
     ]);
 
     const connectedIds = Array.from(
@@ -196,7 +234,9 @@ export default function MessagesPage() {
     const requestedWith = params?.get("with");
     const requestedGroup = params?.get("group");
 
-    let initialTab: "direct" | "groups" = "direct";
+    const requestedTab = params?.get("tab");
+
+    let initialTab: "direct" | "groups" | "status" = "direct";
     const matchedPartner =
       requestedWith && partnerProfiles.some((p) => p.id === requestedWith)
         ? requestedWith
@@ -206,7 +246,9 @@ export default function MessagesPage() {
         ? requestedGroup
         : accessibleGroups[0]?.id ?? null;
 
-    if (
+    if (requestedTab === "status") {
+      initialTab = "status";
+    } else if (
       (requestedGroup && matchedGroup === requestedGroup) ||
       (!requestedWith && partnerProfiles.length === 0 && accessibleGroups.length > 0)
     ) {
@@ -223,6 +265,10 @@ export default function MessagesPage() {
       groups: accessibleGroups,
       groupMessages: loadedGroupMsgs,
       orgReadMap: readMap,
+      statuses: (statusData as MemberStatus[] | null) ?? [],
+      viewedStatusIds: (
+        (statusViewData as { status_id: string }[] | null) ?? []
+      ).map((r) => r.status_id),
       initialTab,
       initialPartnerId: matchedPartner,
       initialGroupId: matchedGroup,
@@ -245,6 +291,9 @@ export default function MessagesPage() {
       setGroups(res.groups);
       setGroupMessages(res.groupMessages);
       setOrgReadMap(res.orgReadMap ?? {});
+      setStatuses(res.statuses ?? []);
+      setViewedStatusIds(new Set(res.viewedStatusIds ?? []));
+      setNowMs(Date.now());
       setChatTab(res.initialTab);
       setActivePartnerId(res.initialPartnerId);
       setActiveGroupId(res.initialGroupId);
@@ -253,8 +302,10 @@ export default function MessagesPage() {
       }
       setLoading(false);
     });
+    const expiryTick = window.setInterval(() => setNowMs(Date.now()), 60000);
     return () => {
       cancelled = true;
+      window.clearInterval(expiryTick);
     };
   }, [fetchChatData]);
 
@@ -318,6 +369,37 @@ export default function MessagesPage() {
           const deletedId = (payload.old as { id?: string }).id;
           if (deletedId) {
             setGroupMessages((prev) => prev.filter((m) => m.id !== deletedId));
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "member_statuses" },
+        async (payload) => {
+          const incoming = payload.new as MemberStatus;
+          if (new Date(incoming.expires_at).getTime() <= Date.now()) return;
+          const { data: authorProf } = await supabase
+            .from("profiles")
+            .select("id, display_name, avatar_url, is_diaspora")
+            .eq("id", incoming.author_id)
+            .maybeSingle();
+
+          const enriched: MemberStatus = {
+            ...incoming,
+            profiles: authorProf ?? null,
+          };
+          setStatuses((prev) =>
+            prev.some((s) => s.id === enriched.id) ? prev : [...prev, enriched]
+          );
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "DELETE", schema: "public", table: "member_statuses" },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string }).id;
+          if (deletedId) {
+            setStatuses((prev) => prev.filter((s) => s.id !== deletedId));
           }
         }
       )
@@ -694,6 +776,71 @@ export default function MessagesPage() {
     partners.find((p) => p.id === activePartnerId) ?? null;
   const activeGroup = groups.find((g) => g.id === activeGroupId) ?? null;
 
+  const connectedPartnerIdSet = useMemo(
+    () => new Set(partners.map((p) => p.id)),
+    [partners]
+  );
+
+  const { myStatuses, friendGroups } = useMemo(() => {
+    if (!currentUserId || nowMs === 0) {
+      return {
+        myStatuses: [] as MemberStatus[],
+        friendGroups: [] as StatusAuthorGroup[],
+      };
+    }
+    return groupStatusesByAuthor(statuses, currentUserId, viewedStatusIds, nowMs);
+  }, [statuses, currentUserId, viewedStatusIds, nowMs]);
+
+  const filteredFriendStatusGroups = !q
+    ? friendGroups
+    : friendGroups.filter((g) => g.authorName.toLowerCase().includes(q));
+
+  const unviewedStatusGroupCount = friendGroups.filter(
+    (g) => g.hasUnviewed
+  ).length;
+
+  const handleMarkStatusViewed = useCallback((statusId: string) => {
+    setViewedStatusIds((prev) => {
+      if (prev.has(statusId)) return prev;
+      const next = new Set(prev);
+      next.add(statusId);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteStatus = useCallback(
+    async (statusId: string) => {
+      const { error } = await supabase
+        .from("member_statuses")
+        .delete()
+        .eq("id", statusId);
+      if (!error) {
+        setStatuses((prev) => prev.filter((s) => s.id !== statusId));
+      }
+    },
+    [supabase]
+  );
+
+  const viewerGroups: StatusAuthorGroup[] = useMemo(() => {
+    if (!viewerTarget || !currentUserId) return [];
+    if (viewerTarget.mode === "mine") {
+      if (myStatuses.length === 0) return [];
+      return [
+        {
+          authorId: currentUserId,
+          authorName: "My Status",
+          authorAvatar: myAvatar,
+          statuses: myStatuses,
+          latestAt: new Date(
+            myStatuses[myStatuses.length - 1].created_at
+          ).getTime(),
+          hasUnviewed: false,
+        },
+      ];
+    }
+    return friendGroups;
+  }, [viewerTarget, currentUserId, myStatuses, myAvatar, friendGroups]);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#fcfaf5] flex items-center justify-center text-gray-500">
@@ -722,7 +869,14 @@ export default function MessagesPage() {
     );
   }
 
-  const hasAnyChats = partners.length > 0 || groups.length > 0;
+  const openFriendStatusAt = (filteredIdx: number) => {
+    const target = filteredFriendStatusGroups[filteredIdx];
+    if (!target) return;
+    const realIdx = friendGroups.findIndex((g) => g.authorId === target.authorId);
+    if (realIdx >= 0) {
+      setViewerTarget({ mode: "friends", index: realIdx });
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#fcfaf5] py-3 sm:py-5 px-2.5 sm:px-6 lg:px-8">
@@ -740,7 +894,14 @@ export default function MessagesPage() {
               Ogbaki Chat Rooms
             </h1>
           </div>
-          <div className="flex flex-wrap gap-4 text-xs sm:text-sm font-semibold">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs sm:text-sm font-semibold">
+            <button
+              type="button"
+              onClick={() => setShowStatusComposer(true)}
+              className="rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs"
+            >
+              + Post 24h Status
+            </button>
             <Link href="/connect" className="text-blue-700 hover:underline">
               Member Network &rarr;
             </Link>
@@ -753,95 +914,112 @@ export default function MessagesPage() {
           </div>
         </div>
 
-        {!hasAnyChats ? (
-          <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-12 text-center space-y-4">
-            <h2 className="text-lg font-bold text-gray-900">
-              No chats or organization rooms yet
-            </h2>
-            <p className="text-sm text-gray-600 max-w-md mx-auto">
-              Connect with kinsfolk to start 1-on-1 private chat, or join a
-              community organization to participate in its group room.
-            </p>
-            <div className="flex justify-center gap-3">
-              <Link
-                href="/connect"
-                className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-              >
-                Connect with Members
-              </Link>
-              <Link
-                href="/organizations"
-                className="rounded-xl bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-gray-800"
-              >
-                Join an Organization
-              </Link>
-            </div>
-          </div>
-        ) : (
+        <div
+          className={`bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden grid grid-cols-1 md:grid-rows-[minmax(0,1fr)] md:grid-cols-12 ${
+            mobileView === "chat"
+              ? "h-[calc(100dvh-5.5rem)]"
+              : "h-[calc(100dvh-11rem)]"
+          } min-h-[480px] md:h-[calc(100dvh-12rem)] md:max-h-[760px]`}
+        >
+          {/* Left Sidebar */}
           <div
-            className={`bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden grid grid-cols-1 md:grid-rows-[minmax(0,1fr)] md:grid-cols-12 ${
-              mobileView === "chat"
-                ? "h-[calc(100dvh-5.5rem)]"
-                : "h-[calc(100dvh-11rem)]"
-            } min-h-[480px] md:h-[calc(100dvh-12rem)] md:max-h-[760px]`}
+            className={`${
+              mobileView === "chat" ? "hidden md:flex" : "flex"
+            } md:col-span-4 min-h-0 h-full overflow-hidden md:border-r border-gray-200 flex-col bg-gray-50/50`}
           >
-            {/* Left Sidebar */}
-            <div
-              className={`${
-                mobileView === "chat" ? "hidden md:flex" : "flex"
-              } md:col-span-4 min-h-0 h-full overflow-hidden md:border-r border-gray-200 flex-col bg-gray-50/50`}
-            >
-              <div className="p-3 border-b border-gray-200 bg-white space-y-2.5 shrink-0">
-                <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => setChatTab("direct")}
-                    className={`py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
-                      chatTab === "direct"
-                        ? "bg-white text-gray-900 shadow-xs"
-                        : "text-gray-600 hover:text-gray-900"
-                    }`}
-                  >
-                    <span>Direct ({partners.length})</span>
-                    {totalUnreadDirect > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[10px]">
-                        {totalUnreadDirect}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setChatTab("groups")}
-                    className={`py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
-                      chatTab === "groups"
-                        ? "bg-white text-gray-900 shadow-xs"
-                        : "text-gray-600 hover:text-gray-900"
-                    }`}
-                  >
-                    <span>Groups ({groups.length})</span>
-                    {totalUnreadGroups > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-green-600 text-white text-[10px]">
-                        {totalUnreadGroups}
-                      </span>
-                    )}
-                  </button>
-                </div>
-
-                <input
-                  type="text"
-                  value={sidebarSearch}
-                  onChange={(e) => setSidebarSearch(e.target.value)}
-                  placeholder={
+            <div className="p-3 border-b border-gray-200 bg-white space-y-2.5 shrink-0">
+              <div className="grid grid-cols-3 bg-gray-100 p-1 rounded-xl text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setChatTab("direct")}
+                  className={`py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1 ${
                     chatTab === "direct"
-                      ? "Search connected members..."
-                      : "Search family / org rooms..."
-                  }
-                  className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm text-black focus:border-blue-600 focus:outline-none"
-                />
+                      ? "bg-white text-gray-900 shadow-xs"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  <span>Direct ({partners.length})</span>
+                  {totalUnreadDirect > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[10px]">
+                      {totalUnreadDirect}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChatTab("groups")}
+                  className={`py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1 ${
+                    chatTab === "groups"
+                      ? "bg-white text-gray-900 shadow-xs"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  <span>Groups ({groups.length})</span>
+                  {totalUnreadGroups > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-green-600 text-white text-[10px]">
+                      {totalUnreadGroups}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChatTab("status")}
+                  className={`py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1 ${
+                    chatTab === "status"
+                      ? "bg-white text-emerald-800 shadow-xs"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  <span>Status</span>
+                  {unviewedStatusGroupCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-[10px]">
+                      {unviewedStatusGroupCount}
+                    </span>
+                  )}
+                </button>
               </div>
 
-              <div className="overflow-y-auto overscroll-contain flex-1 min-h-0 divide-y divide-gray-100">
-                {chatTab === "direct" ? (
+              <input
+                type="text"
+                value={sidebarSearch}
+                onChange={(e) => setSidebarSearch(e.target.value)}
+                placeholder={
+                  chatTab === "direct"
+                    ? "Search connected members..."
+                    : chatTab === "groups"
+                    ? "Search family / org rooms..."
+                    : "Search status updates..."
+                }
+                className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm text-black focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+
+            {chatTab !== "status" && (
+              <StatusStrip
+                myName={myName}
+                myAvatar={myAvatar}
+                myStatuses={myStatuses}
+                friendGroups={friendGroups}
+                onOpenComposer={() => setShowStatusComposer(true)}
+                onViewMyStatus={() => setViewerTarget({ mode: "mine" })}
+                onViewFriendGroup={(idx) =>
+                  setViewerTarget({ mode: "friends", index: idx })
+                }
+              />
+            )}
+
+            <div className="overflow-y-auto overscroll-contain flex-1 min-h-0 divide-y divide-gray-100">
+              {chatTab === "status" ? (
+                <StatusTabList
+                  myName={myName}
+                  myAvatar={myAvatar}
+                  myStatuses={myStatuses}
+                  friendGroups={filteredFriendStatusGroups}
+                  onOpenComposer={() => setShowStatusComposer(true)}
+                  onViewMyStatus={() => setViewerTarget({ mode: "mine" })}
+                  onViewFriendGroup={openFriendStatusAt}
+                />
+              ) : chatTab === "direct" ? (
                   filteredPartners.length === 0 ? (
                     <div className="p-6 text-center text-xs text-gray-500">
                       No connected members match.{" "}
@@ -1367,6 +1545,29 @@ export default function MessagesPage() {
                     </div>
                   </form>
                 </>
+              ) : chatTab === "status" ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-10 space-y-4">
+                  <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center text-3xl">
+                    🟢
+                  </div>
+                  <div className="space-y-1 max-w-sm">
+                    <h2 className="text-lg font-extrabold text-gray-900">
+                      24-Hour Member Statuses
+                    </h2>
+                    <p className="text-sm text-gray-600">
+                      Share quick text thoughts, photos, short videos, or links
+                      with kinsfolk. Every status disappears automatically after
+                      24 hours.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowStatusComposer(true)}
+                    className="rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white shadow-xs"
+                  >
+                    + Post 24h Status
+                  </button>
+                </div>
               ) : (
                 <div className="flex-1 flex items-center justify-center text-gray-500 text-sm px-6 text-center">
                   {chatTab === "direct"
@@ -1376,8 +1577,43 @@ export default function MessagesPage() {
               )}
             </div>
           </div>
-        )}
       </div>
+
+      {showStatusComposer && currentUserId && (
+        <StatusComposerModal
+          supabase={supabase}
+          currentUserId={currentUserId}
+          myName={myName}
+          myAvatar={myAvatar}
+          onClose={() => setShowStatusComposer(false)}
+          onCreated={(created) => {
+            setStatuses((prev) =>
+              prev.some((s) => s.id === created.id) ? prev : [...prev, created]
+            );
+          }}
+        />
+      )}
+
+      {viewerTarget && viewerGroups.length > 0 && currentUserId && (
+        <StatusViewerModal
+          supabase={supabase}
+          currentUserId={currentUserId}
+          myName={myName}
+          groups={viewerGroups}
+          initialGroupIndex={
+            viewerTarget.mode === "mine" ? 0 : viewerTarget.index
+          }
+          connectedPartnerIds={connectedPartnerIdSet}
+          onClose={() => setViewerTarget(null)}
+          onMarkViewed={handleMarkStatusViewed}
+          onDeleteStatus={handleDeleteStatus}
+          onReplySent={(inserted) => {
+            setMessages((prev) =>
+              prev.some((m) => m.id === inserted.id) ? prev : [...prev, inserted]
+            );
+          }}
+        />
+      )}
     </div>
   );
 }
