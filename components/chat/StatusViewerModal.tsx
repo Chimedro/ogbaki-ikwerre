@@ -664,7 +664,7 @@ export default function StatusViewerModal({
               onBlur={() => setReplyFocused(false)}
               onChange={(e) => setReplyText(e.target.value)}
               placeholder={`Reply privately to ${currentGroup.authorName}...`}
-              className="flex-1 rounded-full bg-white/15 border border-white/25 px-4 py-2.5 text-sm text-white placeholder-white/65 focus:outline-none focus:bg-white/20"
+              className="flex-1 rounded-full bg-white/15 border border-white/25 px-4 py-2.5 text-[16px] sm:text-sm text-white placeholder-white/65 focus:outline-none focus:bg-white/20"
             />
             <button
               type="submit"

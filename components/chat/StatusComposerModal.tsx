@@ -354,7 +354,7 @@ export default function StatusComposerModal({
                 onChange={(e) => setTextContent(e.target.value)}
                 maxLength={220}
                 placeholder="Add a caption (optional)..."
-                className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-sm text-black focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-[16px] sm:text-sm text-black focus:border-emerald-600 focus:outline-none"
               />
             </div>
           )}
@@ -371,7 +371,7 @@ export default function StatusComposerModal({
                   value={linkUrlInput}
                   onChange={(e) => setLinkUrlInput(e.target.value)}
                   placeholder="https://youtube.com/... or any website link"
-                  className="w-full rounded-xl border border-gray-300 px-3.5 py-2 text-sm text-black focus:border-emerald-600 focus:outline-none"
+                  className="w-full rounded-xl border border-gray-300 px-3.5 py-2 text-[16px] sm:text-sm text-black focus:border-emerald-600 focus:outline-none"
                 />
               </div>
 
@@ -385,7 +385,7 @@ export default function StatusComposerModal({
                   onChange={(e) => setLinkTitle(e.target.value)}
                   maxLength={120}
                   placeholder="e.g. Watch our New Yam Festival highlight"
-                  className="w-full rounded-xl border border-gray-300 px-3.5 py-2 text-sm text-black focus:border-emerald-600 focus:outline-none"
+                  className="w-full rounded-xl border border-gray-300 px-3.5 py-2 text-[16px] sm:text-sm text-black focus:border-emerald-600 focus:outline-none"
                 />
               </div>
 
@@ -399,7 +399,7 @@ export default function StatusComposerModal({
                   onChange={(e) => setTextContent(e.target.value)}
                   maxLength={200}
                   placeholder="Say something about this link..."
-                  className="w-full rounded-xl border border-gray-300 px-3.5 py-2 text-sm text-black focus:border-emerald-600 focus:outline-none"
+                  className="w-full rounded-xl border border-gray-300 px-3.5 py-2 text-[16px] sm:text-sm text-black focus:border-emerald-600 focus:outline-none"
                 />
               </div>
 

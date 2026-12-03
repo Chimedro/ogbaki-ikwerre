@@ -100,6 +100,14 @@ export default function MessagesPage() {
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<number | null>(null);
   const messageListRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const resizeComposer = useCallback(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+  }, []);
 
   const fetchChatData = useCallback(async () => {
     const {
@@ -698,6 +706,9 @@ export default function MessagesPage() {
 
       setDraft("");
       setAttachment(null);
+      if (composerRef.current) {
+        composerRef.current.style.height = "auto";
+      }
     } catch (err) {
       setFeedback(
         err instanceof Error ? err.message : "Could not send message."
@@ -879,8 +890,8 @@ export default function MessagesPage() {
   };
 
   return (
-    <div className="h-[calc(100dvh-4rem)] w-full bg-white overflow-hidden flex flex-col">
-      <div className="w-full flex-1 min-h-0 overflow-hidden grid grid-cols-1 md:grid-rows-[minmax(0,1fr)] md:grid-cols-12">
+    <div className="h-[calc(100dvh-4rem)] w-full max-w-full bg-white overflow-hidden flex flex-col">
+      <div className="w-full max-w-full flex-1 min-h-0 overflow-hidden grid grid-cols-1 md:grid-rows-[minmax(0,1fr)] md:grid-cols-12">
         {/* Left Sidebar */}
         <div
           className={`${
@@ -969,15 +980,15 @@ export default function MessagesPage() {
                 type="text"
                 value={sidebarSearch}
                 onChange={(e) => setSidebarSearch(e.target.value)}
-                placeholder={
-                  chatTab === "direct"
-                    ? "Search connected members..."
-                    : chatTab === "groups"
-                    ? "Search family / org rooms..."
-                    : "Search status updates..."
-                }
-                className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm text-black focus:border-blue-600 focus:outline-none"
-              />
+                  placeholder={
+                    chatTab === "direct"
+                      ? "Search connected members..."
+                      : chatTab === "groups"
+                      ? "Search family / org rooms..."
+                      : "Search status updates..."
+                  }
+                  className="w-full rounded-xl border border-gray-300 px-3 py-2 text-[16px] sm:text-sm text-black focus:border-blue-600 focus:outline-none"
+                />
             </div>
 
             {chatTab !== "status" && (
@@ -1333,11 +1344,11 @@ export default function MessagesPage() {
                                     mine={mine}
                                   />
                                 )}
-                                {msg.content && (
-                                  <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">
-                                    {msg.content}
-                                  </p>
-                                )}
+                                  {msg.content && (
+                                    <p className="text-[15px] sm:text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
+                                      {msg.content}
+                                    </p>
+                                  )}
                               </div>
                               <div className="flex items-center gap-2 mt-1 px-1 text-[10px] text-gray-400">
                                 <span>
@@ -1414,7 +1425,7 @@ export default function MessagesPage() {
                                 />
                               )}
                               {msg.content && (
-                                <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">
+                                <p className="text-[15px] sm:text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
                                   {msg.content}
                                 </p>
                               )}
@@ -1446,10 +1457,10 @@ export default function MessagesPage() {
                   {/* Composer */}
                   <form
                     onSubmit={handleSendMessage}
-                    className="p-3 sm:p-4 bg-white border-t border-gray-200 space-y-2.5 shrink-0"
+                    className="px-2.5 sm:px-4 py-2.5 sm:py-3 bg-[#f0f2f5] border-t border-gray-200 space-y-2 shrink-0"
                   >
                     {feedback && (
-                      <p className="text-xs text-red-600 font-medium">
+                      <p className="text-xs text-red-600 font-medium px-1">
                         {feedback}
                       </p>
                     )}
@@ -1470,9 +1481,13 @@ export default function MessagesPage() {
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="cursor-pointer rounded-xl border border-gray-300 bg-gray-50 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 shrink-0">
-                        📎 File / Media
+                    <div className="flex items-end gap-1.5 sm:gap-2 min-w-0">
+                      <label
+                        title="Attach photo, video, audio, or file"
+                        aria-label="Attach photo, video, audio, or file"
+                        className="cursor-pointer w-10 h-10 rounded-full border border-gray-300 bg-white flex items-center justify-center text-base text-gray-700 hover:bg-gray-100 shrink-0"
+                      >
+                        📎
                         <input
                           type="file"
                           accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip"
@@ -1489,24 +1504,40 @@ export default function MessagesPage() {
                         <button
                           type="button"
                           onClick={startVoiceNote}
-                          className="rounded-xl border border-gray-300 bg-gray-50 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 shrink-0"
+                          title="Record voice note"
+                          aria-label="Record voice note"
+                          className="w-10 h-10 rounded-full border border-gray-300 bg-white flex items-center justify-center text-base text-gray-700 hover:bg-gray-100 shrink-0"
                         >
-                          🎙 Voice
+                          🎙
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={stopVoiceNote}
-                          className="rounded-xl bg-red-600 px-3 py-2 text-xs font-semibold text-white animate-pulse shrink-0"
+                          className="h-10 rounded-full bg-red-600 px-3 text-xs font-bold text-white animate-pulse shrink-0"
                         >
-                          Stop ({recordSeconds}s)
+                          ■ {recordSeconds}s
                         </button>
                       )}
 
-                      <input
-                        type="text"
+                      <textarea
+                        ref={composerRef}
+                        rows={1}
                         value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
+                        onChange={(e) => {
+                          setDraft(e.target.value);
+                          resizeComposer();
+                        }}
+                        onKeyDown={(e) => {
+                          if (
+                            !isMobileScreen &&
+                            e.key === "Enter" &&
+                            !e.shiftKey
+                          ) {
+                            e.preventDefault();
+                            e.currentTarget.form?.requestSubmit();
+                          }
+                        }}
                         placeholder={
                           chatTab === "direct"
                             ? `Message ${
@@ -1514,19 +1545,19 @@ export default function MessagesPage() {
                               }...`
                             : `Message ${activeGroup?.name || "group"}...`
                         }
-                        className="flex-1 min-w-[130px] sm:min-w-[180px] rounded-xl border border-gray-300 px-3.5 py-2 text-sm text-black focus:border-blue-600 focus:outline-none"
+                        className="flex-1 min-w-0 w-full rounded-2xl border border-gray-300 bg-white px-3.5 py-2.5 text-[16px] leading-[1.35] text-black resize-none overflow-y-auto min-h-[44px] max-h-[144px] focus:border-blue-600 focus:outline-none"
                       />
 
                       <button
                         type="submit"
                         disabled={sending || (!draft.trim() && !attachment)}
-                        className={`rounded-xl px-5 py-2 text-sm font-semibold text-white disabled:opacity-50 shrink-0 ${
+                        className={`h-10 rounded-full px-4 text-sm font-bold text-white disabled:opacity-45 shrink-0 ${
                           chatTab === "groups"
                             ? "bg-green-700 hover:bg-green-800"
                             : "bg-blue-600 hover:bg-blue-700"
                         }`}
                       >
-                        {sending ? "Sending..." : "Send"}
+                        {sending ? "..." : "Send"}
                       </button>
                     </div>
                   </form>
