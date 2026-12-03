@@ -158,6 +158,55 @@ export default function MessagesPage() {
     el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
   }, []);
 
+  const fetchActiveStatusesWithProfiles = useCallback(
+    async (userId: string) => {
+      const [{ data: statusData }, { data: statusViewData }] = await Promise.all([
+        supabase
+          .from("member_statuses")
+          .select("*")
+          .gt("expires_at", new Date().toISOString())
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("member_status_views")
+          .select("status_id")
+          .eq("viewer_id", userId),
+      ]);
+
+      const rows = (statusData as MemberStatus[] | null) ?? [];
+      const authorIds = Array.from(new Set(rows.map((r) => r.author_id)));
+      const profileMap = new Map<
+        string,
+        Pick<Profile, "id" | "display_name" | "avatar_url" | "is_diaspora">
+      >();
+
+      if (authorIds.length > 0) {
+        const { data: profData } = await supabase
+          .from("profiles")
+          .select("id, display_name, avatar_url, is_diaspora")
+          .in("id", authorIds);
+        for (const p of (profData as Profile[] | null) ?? []) {
+          profileMap.set(p.id, {
+            id: p.id,
+            display_name: p.display_name,
+            avatar_url: p.avatar_url,
+            is_diaspora: p.is_diaspora,
+          });
+        }
+      }
+
+      return {
+        statuses: rows.map((row) => ({
+          ...row,
+          profiles: profileMap.get(row.author_id) ?? null,
+        })),
+        viewedStatusIds: (
+          (statusViewData as { status_id: string }[] | null) ?? []
+        ).map((r) => r.status_id),
+      };
+    },
+    [supabase]
+  );
+
   const fetchChatData = useCallback(async () => {
     const {
       data: { user },
@@ -190,8 +239,7 @@ export default function MessagesPage() {
       { data: myProfile },
       { data: orgData },
       { data: myMemberships },
-      { data: statusData },
-      { data: statusViewData },
+      statusResult,
     ] = await Promise.all([
       supabase
         .from("member_connections")
@@ -217,15 +265,7 @@ export default function MessagesPage() {
         .select("organization_id")
         .eq("profile_id", user.id)
         .eq("status", "active"),
-      supabase
-        .from("member_statuses")
-        .select("*, profiles(id, display_name, avatar_url, is_diaspora)")
-        .gt("expires_at", new Date().toISOString())
-        .order("created_at", { ascending: true }),
-      supabase
-        .from("member_status_views")
-        .select("status_id")
-        .eq("viewer_id", user.id),
+      fetchActiveStatusesWithProfiles(user.id),
     ]);
 
     const connectedIds = Array.from(
@@ -322,10 +362,8 @@ export default function MessagesPage() {
       groups: accessibleGroups,
       groupMessages: loadedGroupMsgs,
       orgReadMap: readMap,
-      statuses: (statusData as MemberStatus[] | null) ?? [],
-      viewedStatusIds: (
-        (statusViewData as { status_id: string }[] | null) ?? []
-      ).map((r) => r.status_id),
+      statuses: statusResult.statuses,
+      viewedStatusIds: statusResult.viewedStatusIds,
       initialTab,
       initialPartnerId: matchedPartner,
       initialGroupId: matchedGroup,
@@ -334,7 +372,7 @@ export default function MessagesPage() {
           (requestedGroup && matchedGroup === requestedGroup)
       ),
     };
-  }, [supabase]);
+  }, [fetchActiveStatusesWithProfiles, supabase]);
 
   useEffect(() => {
     let cancelled = false;
@@ -448,6 +486,7 @@ export default function MessagesPage() {
           setStatuses((prev) =>
             prev.some((s) => s.id === enriched.id) ? prev : [...prev, enriched]
           );
+          setNowMs(Date.now());
         }
       )
       .on(
@@ -462,10 +501,45 @@ export default function MessagesPage() {
       )
       .subscribe();
 
+    const syncStatuses = () => {
+      fetchActiveStatusesWithProfiles(currentUserId).then((res) => {
+        setStatuses(res.statuses);
+        setViewedStatusIds(new Set(res.viewedStatusIds));
+        setNowMs(Date.now());
+      });
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        syncStatuses();
+      }
+    };
+
+    window.addEventListener("focus", syncStatuses);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    const pollId = window.setInterval(syncStatuses, 20000);
+
     return () => {
       supabase.removeChannel(channel);
+      window.removeEventListener("focus", syncStatuses);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.clearInterval(pollId);
     };
-  }, [supabase, currentUserId]);
+  }, [supabase, currentUserId, fetchActiveStatusesWithProfiles]);
+
+  useEffect(() => {
+    if (!currentUserId || chatTab !== "status") return;
+    let cancelled = false;
+    fetchActiveStatusesWithProfiles(currentUserId).then((res) => {
+      if (cancelled) return;
+      setStatuses(res.statuses);
+      setViewedStatusIds(new Set(res.viewedStatusIds));
+      setNowMs(Date.now());
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserId, chatTab, fetchActiveStatusesWithProfiles]);
 
   const canMarkActiveRead = !isMobileScreen || mobileView === "chat";
 
@@ -1917,6 +1991,7 @@ export default function MessagesPage() {
             setStatuses((prev) =>
               prev.some((s) => s.id === created.id) ? prev : [...prev, created]
             );
+            setNowMs(Date.now());
           }}
         />
       )}

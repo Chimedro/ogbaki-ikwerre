@@ -48,6 +48,38 @@ create index if not exists member_status_views_viewer_idx
 -- ============================================================================
 -- 3. Row Level Security (24-Hour Expiry + Friends / Community Privacy)
 -- ============================================================================
+create or replace function public.can_view_member_status(viewer uuid, author uuid, vis text, exp timestamptz)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    exp > now()
+    and viewer is not null
+    and (
+      viewer = author
+      or vis = 'community'
+      or (
+        vis = 'connections'
+        and (
+          public.are_members_connected(viewer, author)
+          or exists (
+            select 1
+            from public.organization_memberships a
+            join public.organization_memberships b
+              on a.organization_id = b.organization_id
+            where a.profile_id = viewer
+              and b.profile_id = author
+              and a.status = 'active'
+              and b.status = 'active'
+          )
+        )
+      )
+    );
+$$;
+
 alter table public.member_statuses enable row level security;
 alter table public.member_status_views enable row level security;
 
@@ -55,15 +87,7 @@ drop policy if exists "V14 read active statuses" on public.member_statuses;
 create policy "V14 read active statuses"
   on public.member_statuses for select
   using (
-    expires_at > now()
-    and (
-      auth.uid() = author_id
-      or (visibility = 'community' and auth.uid() is not null)
-      or (
-        visibility = 'connections'
-        and public.are_members_connected(auth.uid(), author_id)
-      )
-    )
+    public.can_view_member_status(auth.uid(), author_id, visibility, expires_at)
   );
 
 drop policy if exists "V14 insert own status" on public.member_statuses;
@@ -102,11 +126,7 @@ create policy "V14 insert status view"
       select 1
       from public.member_statuses ms
       where ms.id = status_id
-        and ms.expires_at > now()
-        and (
-          ms.visibility = 'community'
-          or public.are_members_connected(auth.uid(), ms.author_id)
-        )
+        and public.can_view_member_status(auth.uid(), ms.author_id, ms.visibility, ms.expires_at)
     )
   );
 
@@ -118,8 +138,10 @@ create policy "V14 update own status view"
   with check (auth.uid() = viewer_id);
 
 -- ============================================================================
--- 4. Enable Realtime Replication
+-- 4. Enable Realtime Replication & Full Replica Identity
 -- ============================================================================
+alter table public.member_statuses replica identity full;
+
 do $$
 begin
   alter publication supabase_realtime add table public.member_statuses;

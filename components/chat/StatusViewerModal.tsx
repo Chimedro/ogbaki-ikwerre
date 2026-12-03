@@ -168,28 +168,58 @@ export default function StatusViewerModal({
       });
   }, [currentStatus, currentUserId, isOwnStatus, onMarkViewed, supabase]);
 
+  const fetchStatusViewers = useCallback(
+    async (statusId: string): Promise<MemberStatusView[]> => {
+      const { data } = await supabase
+        .from("member_status_views")
+        .select("status_id, viewer_id, viewed_at")
+        .eq("status_id", statusId)
+        .order("viewed_at", { ascending: false });
+
+      const rows = (data as MemberStatusView[] | null) ?? [];
+      if (rows.length === 0) return [];
+
+      const viewerIds = Array.from(new Set(rows.map((r) => r.viewer_id)));
+      const { data: profData } = await supabase
+        .from("profiles")
+        .select("id, display_name, avatar_url")
+        .in("id", viewerIds);
+
+      const profileMap = new Map<
+        string,
+        { id: string; display_name: string | null; avatar_url?: string | null }
+      >();
+      for (const p of
+        (profData as
+          | { id: string; display_name: string | null; avatar_url?: string | null }[]
+          | null) ?? []) {
+        profileMap.set(p.id, p);
+      }
+
+      return rows.map((r) => ({
+        ...r,
+        profiles: profileMap.get(r.viewer_id) ?? null,
+      }));
+    },
+    [supabase]
+  );
+
   // Fetch viewer count for own status
   useEffect(() => {
     if (!currentStatus || !isOwnStatus) return;
     let cancelled = false;
-    supabase
-      .from("member_status_views")
-      .select("status_id, viewer_id, viewed_at, profiles(id, display_name, avatar_url)")
-      .eq("status_id", currentStatus.id)
-      .order("viewed_at", { ascending: false })
-      .then(({ data }) => {
-        if (cancelled) return;
-        const rows = (data as MemberStatusView[] | null) ?? [];
-        setViewers(rows);
-        setViewerCounts((prev) => ({
-          ...prev,
-          [currentStatus.id]: rows.length,
-        }));
-      });
+    fetchStatusViewers(currentStatus.id).then((rows) => {
+      if (cancelled) return;
+      setViewers(rows);
+      setViewerCounts((prev) => ({
+        ...prev,
+        [currentStatus.id]: rows.length,
+      }));
+    });
     return () => {
       cancelled = true;
     };
-  }, [currentStatus, isOwnStatus, supabase]);
+  }, [currentStatus, fetchStatusViewers, isOwnStatus]);
 
   // Auto-advance non-video statuses
   useEffect(() => {
@@ -233,12 +263,7 @@ export default function StatusViewerModal({
     if (!currentStatus) return;
     setShowViewers(true);
     setViewersLoading(true);
-    const { data } = await supabase
-      .from("member_status_views")
-      .select("status_id, viewer_id, viewed_at, profiles(id, display_name, avatar_url)")
-      .eq("status_id", currentStatus.id)
-      .order("viewed_at", { ascending: false });
-    const rows = (data as MemberStatusView[] | null) ?? [];
+    const rows = await fetchStatusViewers(currentStatus.id);
     setViewers(rows);
     setViewerCounts((prev) => ({ ...prev, [currentStatus.id]: rows.length }));
     setViewersLoading(false);

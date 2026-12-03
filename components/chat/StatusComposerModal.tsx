@@ -43,7 +43,7 @@ export default function StatusComposerModal({
   const [linkUrlInput, setLinkUrlInput] = useState("");
   const [linkTitle, setLinkTitle] = useState("");
   const [visibility, setVisibility] =
-    useState<MemberStatusVisibility>("connections");
+    useState<MemberStatusVisibility>("community");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -459,17 +459,6 @@ export default function StatusComposerModal({
             <div className="inline-flex bg-gray-100 p-0.5 rounded-lg text-xs font-semibold">
               <button
                 type="button"
-                onClick={() => setVisibility("connections")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  visibility === "connections"
-                    ? "bg-white text-emerald-700 shadow-xs"
-                    : "text-gray-600"
-                }`}
-              >
-                👥 Friends Only
-              </button>
-              <button
-                type="button"
                 onClick={() => setVisibility("community")}
                 className={`px-2.5 py-1 rounded-md transition-colors ${
                   visibility === "community"
@@ -478,6 +467,17 @@ export default function StatusComposerModal({
                 }`}
               >
                 🌍 All Members
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibility("connections")}
+                className={`px-2.5 py-1 rounded-md transition-colors ${
+                  visibility === "connections"
+                    ? "bg-white text-emerald-700 shadow-xs"
+                    : "text-gray-600"
+                }`}
+              >
+                👥 Friends &amp; Groups
               </button>
             </div>
           </div>
